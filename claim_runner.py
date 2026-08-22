@@ -7,6 +7,7 @@ Safe defaults: analysis is local/API-backed, but a submission is only sent when
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import io
 import json
@@ -24,6 +25,7 @@ from typing import Literal
 import pymupdf
 import pyzipper
 import requests
+import historical_retrieval
 from dotenv import load_dotenv
 from openai import OpenAI
 from PIL import Image
@@ -319,16 +321,29 @@ def analyze_case(
     effort: str | None = None,
     timeout: float = 50.0,
     stage: str = "analysis",
+    extra_context: str | None = None,
 ) -> CaseAnalysis:
     _, openai_key = credentials(require_openai=True)
     printed = invoice_indices(case_dir)
     prompt_text = text_context(case_dir)
+    if os.getenv("ENABLE_HISTORICAL_RETRIEVAL", "true").lower() in {"1", "true", "yes"}:
+        try:
+            retrieved = historical_retrieval.historical_context(game_id, case_dir)
+            if retrieved:
+                prompt_text += "\n\n" + retrieved
+                logging.info("Added %d characters of historical comparables", len(retrieved))
+        except Exception:
+            # Retrieval is an enhancement. It must never endanger a timed model
+            # submission when a historical artifact is malformed or missing.
+            logging.exception("Historical retrieval failed; continuing without comparables")
     if printed:
         prompt_text += (
             f"\n\nThe invoices print these line numbers: {printed}. "
             "Return exactly one decision per printed line, using those numbers as the index, "
             "and no others. Do not skip a line, even one you judge worthless - price it zero instead."
         )
+    if extra_context:
+        prompt_text += "\n\n" + extra_context
     content: list[dict] = [{"type": "input_text", "text": prompt_text}]
     # A long invoice spends its budget on lines rather than pictures: on the 39-line
     # case the images pushed the call from 32s to 57s, past the 60s window.
@@ -539,6 +554,7 @@ def save_submission_artifact(game_id: int, stage: str, payload: list[dict], elap
         "charge_fraction": CHARGE_FRACTION,
         "limit_fraction": LIMIT_FRACTION,
         "min_charge": MIN_CHARGE,
+        "revision": code_revision(),
         "payload": payload,
     }
     (ARTIFACTS / f"game_{game_id:02d}_submitted_{stage}.json").write_text(
@@ -598,10 +614,20 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None) -> Non
     # photo-first image selection. Game 24's 11-line text-only call took 20.7s,
     # leaving enough room for one low-detail photo; larger cases retain the
     # proven fast text-only path.
-    preliminary = analyze_case(
-        game_id, case_dir, use_images=len(printed) <= 15, effort="low",
-        timeout=budget, stage="prelim",
-    )
+    try:
+        preliminary = analyze_case(
+            game_id, case_dir, use_images=len(printed) <= 15, effort="low",
+            timeout=budget, stage="prelim",
+        )
+    except Exception:
+        # The model is gone for this round. Rather than leave the flat insurance
+        # floor standing, price what we can from comparable settled lines: over
+        # the last 15 rounds that earns 231k against the floor's 104k, and it
+        # never touches the acceptance limit, so reviewer cost is unchanged.
+        logging.exception("Preliminary analysis failed for game %d; pricing from retrieval", game_id)
+        if do_submit:
+            submit_retrieval_fallback(game_id, case_dir, printed, elapsed())
+        return
     payload = payload_for(preliminary, printed)
     validate_payload(payload, printed)
     if do_submit:
@@ -684,14 +710,143 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None) -> Non
         logging.exception("Refinement failed for game %d; preliminary stands", game_id)
 
 
+def retrieval_prices(case_dir: Path, printed: list[int],
+                     min_similarity: float = 0.15) -> dict[int, float]:
+    """Price every line from comparable settled lines, with no model call.
+
+    Used only when the estimator fails. The charge is the median threshold the
+    nearest historical matches imply; a line with no confident match keeps the
+    flat floor. Building the index parses the completed cases and takes about a
+    tenth of a second, so it is affordable inside the submission window.
+    """
+    import categories as categories_module
+    import invoice_lines as invoice_module
+    import line_index
+
+    index = line_index.Index(line_index.build())
+    parsed = invoice_module.parse(case_dir)
+    prices: dict[int, float] = {}
+    for position in printed:
+        line = parsed.get(position)
+        description = line.description if line else ""
+        unit = line.unit if line else ""
+        quantity = (line.quantity if line and line.quantity else 1.0) or 1.0
+        if categories_module.quantity_kind(unit) not in {"measured_area_length", "measured_time"}:
+            quantity = 1.0
+        result = index.query(description, unit=unit)
+        quantiles = result.rate_quantiles(probs=(0.5,))
+        if not quantiles or result.similarity < min_similarity:
+            prices[position] = MIN_CHARGE
+            continue
+        prices[position] = max(MIN_CHARGE, round(quantiles[0] * quantity, 2))
+    return prices
+
+
+def submit_retrieval_fallback(game_id: int, case_dir: Path, printed: list[int],
+                              elapsed: float) -> None:
+    """Replace the insurance payload with retrieval-priced charges."""
+    if not printed:
+        logging.warning("No printed lines; the insurance payload stands")
+        return
+    try:
+        prices = retrieval_prices(case_dir, printed)
+        payload = [
+            {"index": position, "charge_price": prices[position], "acceptance_limit": 0.0}
+            for position in printed
+        ]
+        validate_payload(payload, printed)
+        submit(game_id, payload)
+        save_submission_artifact(game_id, "retrieval", payload, elapsed)
+        logging.info("RETRIEVAL FALLBACK game %d: %d lines at %.1fs", game_id, len(payload), elapsed)
+    except Exception:
+        logging.exception("Retrieval fallback failed for game %d; insurance payload stands", game_id)
+
+
 def parse_start(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+WATCHER_LOCK = LOGS / "watcher.lock"
+
+
+def code_revision() -> str:
+    """The exact revision the running process was started from.
+
+    A watcher never reloads edited code, so the revision recorded here is the one
+    that will price every round until it is deliberately restarted.
+    """
+    try:
+        import subprocess
+
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=ROOT, capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=ROOT, capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+        return f"{head}{'+dirty' if dirty else ''}" if head else "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def acquire_watcher_lease() -> None:
+    """Refuse to start a second watcher.
+
+    Two watchers raced on game 28: both decrypted the same case into the same
+    directory and called the model together, the budget collapsed, and the round
+    was lost. They are also a silent strategy bug, because the last PUT wins and
+    the two processes can be running different code.
+    """
+    LOGS.mkdir(exist_ok=True)
+    if WATCHER_LOCK.exists():
+        try:
+            held = json.loads(WATCHER_LOCK.read_text())
+        except Exception:
+            held = {}
+        pid = int(held.get("pid", 0))
+        if pid and pid != os.getpid() and _process_alive(pid):
+            raise RuntimeError(
+                f"A watcher is already running (pid {pid}, revision "
+                f"{held.get('revision', '?')}, started {held.get('started', '?')}). "
+                "Stop it before starting another, or delete logs/watcher.lock if it is stale."
+            )
+        logging.warning("Taking over a stale watcher lease from pid %s", pid or "?")
+    WATCHER_LOCK.write_text(json.dumps({
+        "pid": os.getpid(),
+        "revision": code_revision(),
+        "started": datetime.now(timezone.utc).isoformat(),
+    }, indent=2), encoding="utf-8")
+
+
+def release_watcher_lease() -> None:
+    try:
+        if WATCHER_LOCK.exists() and json.loads(WATCHER_LOCK.read_text()).get("pid") == os.getpid():
+            WATCHER_LOCK.unlink()
+    except Exception:
+        logging.warning("Could not release the watcher lease", exc_info=True)
+
+
 def watch(do_submit: bool, poll_seconds: float) -> None:
+    acquire_watcher_lease()
+    atexit.register(release_watcher_lease)
     processed: set[int] = set()
     last_future_id: int | None = None
-    logging.info("Watching schedule; submission=%s", do_submit)
+    logging.info(
+        "Watching schedule; submission=%s revision=%s pid=%d",
+        do_submit, code_revision(), os.getpid(),
+    )
     games: list[dict] | None = None
     while True:
         now = datetime.now(timezone.utc)

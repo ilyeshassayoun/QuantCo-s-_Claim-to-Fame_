@@ -23,7 +23,7 @@ RULES = [
                             r"collection|billiard|piano|designer"),
     ("labor", r"\bhrs?\b|hour|technician|skilled worker|labour|labor|fitter|assembly|"
               r"disassembly|installation|install\b|worker"),
-    ("materials", r"laminate|parquet|skirting|tile|plaster|paint|wallpaper|insulation|"
+    ("materials", r"laminate|parquet|skirting|til(?:e|ing)|plaster|paint|wallpaper|insulation|"
                   r"screed|flooring|floor covering|fleece|covering|panel|timber|profile"),
     ("contents", r"rug|carpet|furniture|table|chair|sofa|cupboard|wardrobe|bed\b|mattress|"
                  r"curtain|lamp|light|bicycle|bike\b|clothing|shoe"),
