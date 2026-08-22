@@ -1,0 +1,154 @@
+{
+  "lines": [
+    {
+      "index": 1,
+      "coverage": "excluded",
+      "related": false,
+      "estimated_fair_gross": 0.0,
+      "conservative_fair_gross": 0.0,
+      "confidence": 0.0,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 2,
+      "coverage": "excluded",
+      "related": false,
+      "estimated_fair_gross": 0.0,
+      "conservative_fair_gross": 0.0,
+      "confidence": 0.0,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 3,
+      "coverage": "excluded",
+      "related": false,
+      "estimated_fair_gross": 0.0,
+      "conservative_fair_gross": 0.0,
+      "confidence": 0.0,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 4,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 300.0,
+      "conservative_fair_gross": 245.0,
+      "confidence": 0.8,
+      "charge_price": 270.0,
+      "acceptance_limit": 300.0
+    },
+    {
+      "index": 5,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 720.0,
+      "conservative_fair_gross": 600.0,
+      "confidence": 0.75,
+      "charge_price": 648.0,
+      "acceptance_limit": 720.0
+    },
+    {
+      "index": 6,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 600.0,
+      "conservative_fair_gross": 450.0,
+      "confidence": 0.75,
+      "charge_price": 540.0,
+      "acceptance_limit": 600.0
+    },
+    {
+      "index": 7,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 220.0,
+      "conservative_fair_gross": 150.0,
+      "confidence": 0.7,
+      "charge_price": 198.0,
+      "acceptance_limit": 220.0
+    },
+    {
+      "index": 8,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 90.0,
+      "conservative_fair_gross": 60.0,
+      "confidence": 0.85,
+      "charge_price": 81.0,
+      "acceptance_limit": 90.0
+    },
+    {
+      "index": 9,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 18.0,
+      "conservative_fair_gross": 12.0,
+      "confidence": 0.85,
+      "charge_price": 16.2,
+      "acceptance_limit": 18.0
+    },
+    {
+      "index": 10,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 225.0,
+      "conservative_fair_gross": 180.0,
+      "confidence": 0.8,
+      "charge_price": 202.5,
+      "acceptance_limit": 225.0
+    },
+    {
+      "index": 11,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 413.0,
+      "conservative_fair_gross": 330.0,
+      "confidence": 0.85,
+      "charge_price": 371.7,
+      "acceptance_limit": 413.0
+    },
+    {
+      "index": 12,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 100.0,
+      "conservative_fair_gross": 80.0,
+      "confidence": 0.7,
+      "charge_price": 90.0,
+      "acceptance_limit": 100.0
+    },
+    {
+      "index": 13,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 840.0,
+      "conservative_fair_gross": 700.0,
+      "confidence": 0.8,
+      "charge_price": 756.0,
+      "acceptance_limit": 840.0
+    },
+    {
+      "index": 14,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 220.0,
+      "conservative_fair_gross": 150.0,
+      "confidence": 0.6,
+      "charge_price": 198.0,
+      "acceptance_limit": 220.0
+    },
+    {
+      "index": 15,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 50.0,
+      "conservative_fair_gross": 40.0,
+      "confidence": 0.7,
+      "charge_price": 45.0,
+      "acceptance_limit": 50.0
+    }
+  ]
+}

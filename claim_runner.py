@@ -52,6 +52,11 @@ class LineDecision(BaseModel):
 
     @model_validator(mode="after")
     def enforce_safe_values(self) -> "LineDecision":
+        # The conservative value is defined as a lower estimate.  Do not let a
+        # reversed pair silently become an upward-only pricing error.
+        self.conservative_fair_gross = min(
+            self.conservative_fair_gross, self.estimated_fair_gross
+        )
         # An upgraded replacement can still contain a covered like-for-like
         # baseline. The model expressed exactly that in game 20 as
         # excluded+related+EUR 1,300, but the old guard erased the baseline and
@@ -74,6 +79,16 @@ class CaseAnalysis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lines: list[LineDecision]
+
+
+COVERAGE_REVIEW_INSTRUCTIONS = """You are the skeptical coverage auditor for a timed insurance-pricing game.
+The first analysis has already been submitted. Review ONLY the listed invoice lines that it priced at zero with low confidence.
+
+The most dangerous error is inventing a link between a narrative-mentioned exclusion and a generic invoice line. Do not assume unrelated or duplicate work must appear on the invoice. A generic labour, material, vehicle, attendance, or trade line remains part of the documented covered repair unless its own wording, trade, quantity, location, chronology, or other concrete evidence ties it to excluded work.
+
+Keep zero only when the line itself is clearly unrelated, excluded, duplicated, administrative/catering, or unsupported. If a line plausibly belongs to the covered repair and there is no concrete contrary evidence, mark it covered or uncertain and related, then estimate a reasonable gross market total. Use the invoice quantity and unit honestly; distinguish repeated/measured units from bundle descriptors. The conservative estimate is a lower plausible value and must not exceed the central estimate.
+
+Return exactly one decision for every requested index and no other indices. Set charge_price and acceptance_limit to zero; the runner derives them after review. Confidence describes confidence in this audit decision. Do not reconsider any unlisted line."""
 
 
 def setup_logging() -> None:
@@ -244,10 +259,14 @@ Use realistic 2026 regional market pricing. Check coverage, causality, necessity
 For covered/related lines, estimated_fair_gross is your best estimate of t and conservative_fair_gross is a defensible lower estimate. The program derives charge and acceptance limit deterministically, so set their schema fields to zero and spend your effort on accurate coverage and gross estimates.
 Calibration from completed rounds:
 - High-value consumer-electronics estimates were materially too high. Use like-for-like mainstream street price and account for age/condition rather than new premium MSRP. For an older portable computer with battery health below 80% or other end-of-life evidence, cap any repair at its depreciated pre-loss device value: use roughly EUR 5-15 for a simple diagnostic and EUR 120-170 for a combined ordinary screen/chassis repair unless exact model evidence supports more. Never let a commercially uneconomic repair estimate exceed the value of the aged device.
-- Large water-restoration quantities were materially too low. Useful gross priors, to be adjusted for the actual case and wording, are: damage assessment EUR 500-650 each; indoor leak detection EUR 450-600 each; measurement/restoration technician EUR 90-105 per hour; linoleum plus skirting removal and container transport EUR 20-26 per m2; floor preparation EUR 7-9 per m2; dust protection including labor EUR 16-20 per m2; disinfection EUR 7-9 per m2; special drying boreholes EUR 85-100 each; large-area structural drying EUR 19-23 per m2; cavity drying EUR 500-600 flat. These are category priors, not automatic entitlements.
+- Large explicitly measured water-restoration quantities were materially too low. Useful gross priors, to be adjusted for the actual case and wording, are: specialist damage assessment EUR 500-650 each; complex concealed-leak localization EUR 450-600 each; measurement/restoration technician EUR 90-105 per hour; linoleum plus skirting removal and container transport EUR 20-26 per m2; floor preparation EUR 7-9 per m2; dust protection including labor EUR 16-20 per m2; disinfection EUR 7-9 per m2; special drying boreholes EUR 85-100 each; large-area structural drying EUR 19-23 per m2; cavity drying EUR 500-600 flat. These are category priors, not automatic entitlements, and must not be extrapolated to an unstated area, duration, or project scope.
+- When the leak source is already known and the line is an ordinary post-loss leak/moisture survey, use roughly EUR 245-350 gross per genuine occurrence rather than the specialist concealed-leak prior. For generic flat-rate multi-room escape-of-water scopes with no printed area or duration, useful completed-round anchors are EUR 1,300-1,700 for combined strip-out and drying, EUR 800-1,000 for parquet/skirting path reinstatement, EUR 1,100-1,500 for ceiling/wall restoration, and EUR 90-120 for final cleaning. Adjust for documented scope; do not invent measurements.
+- Repeated small-cellar-leak calibration: for a failed pipe fitting with roughly one square metre of local damage and about two weeks of drying, completed-round gross anchors are skilled labour 8 hours EUR 630-760 total, ordinary work materials EUR 45-140, one vehicle visit EUR 80-100, indoor leak detection EUR 360-475, helper 5 hours EUR 200-240, service technician 5.5 hours EUR 380-475, tiler 14 hours EUR 985-1,100, and small tiling materials EUR 30-110. A 30 m2 room-drying line has supported roughly EUR 250-485 depending on whether it includes equipment. If the drying service is already an all-inclusive flat rate, a separate dryer-unit line may be duplicative and low; if service and two-week equipment rental are clearly separate scopes, price both rather than folding one into the other.
 - For ordinary water-damaged interiors, useful gross priors are: multi-room condensation-dryer setup and rental EUR 600-750 flat; laminate removal EUR 24-28 per m2; ordinary laminate supply and installation including impact-sound insulation EUR 75-85 per m2; skirting replacement EUR 15-18 per linear metre; and wall preparation plus two-coat painting EUR 30-36 per m2. A simple moisture measurement is much cheaper than leak detection and should normally remain below EUR 100.
 - Generic disposal, material-surcharge, and crew-catering lines are often low-value or excluded; do not transfer the scale of the main repair to those fees. However, an ordinary labour, attendance, or sundries line that is necessary to perform covered principal work normally inherits that covered purpose. Estimate its reasonable market total rather than suppressing it merely because its wording is generic. Keep it zero only when it is unsupported, duplicated, administrative/catering, excessive, or tied solely to excluded work.
 When the narrative, invoice, policy, or photos conflict, resolve the conflict line by line and reduce confidence. Do not infer that a necessary measured item is unrelated merely because its quantity is large, and do not treat an invoice as proof of coverage.
+CRITICAL EVIDENCE-ALLOCATION RULE: a narrative may mention that some unrelated or duplicate work occurred without printing that wording on any invoice line. Do not map that excluded work onto otherwise plausible generic skilled-labour, materials, or vehicle lines merely by guessing which contractor performed it. Generic lines attached to the documented covered repair remain covered unless their invoice wording, trade scope, quantity, evidence, or a clear duplicate ties them to the excluded task. Conversely, zero the line that actually identifies the unrelated location or duplicated disposal. Absence of an invoiced excluded line is possible.
+DIRECT-LOSS AND SEQUENTIAL-REMEDY RULE: if the narrative says movable contents were directly damaged or destroyed by the insured event, treat them as related unless the policy supplies a specific exclusion. A diagnostic/inspection line followed by replacement is not automatically duplicated: the inspection may establish total loss and both can be reasonable. Ordinary on-site trade inspection or callout commonly totals EUR 100-150 gross; do not transfer the special EUR 5-15 bench-diagnostic prior for an aged portable computer to unrelated on-site trades or appliances.
 CRITICAL PARTIAL-BETTERMENT RULE: when a covered damaged item is replaced by a larger, newer, premium, higher-output, or otherwise upgraded item on the same invoice line, do NOT exclude the whole line. Mark it covered or uncertain and estimate only the ordinary like-for-like pre-loss replacement baseline; exclude only the incremental upgrade excess. Whole-line exclusion is reserved for an item with no covered baseline at all, such as a purely decorative optional accessory or work unrelated to the damaged item.
 For excluded or unrelated lines, both prices must be zero. Do not invent invoice lines. Be concise because this is a timed competition."""
 
@@ -263,16 +282,33 @@ For excluded or unrelated lines, both prices must be zero. Do not invent invoice
 CHARGE_FRACTION = 0.90
 LIMIT_FRACTION = 1.00
 
+# A charge above the hidden threshold is simply rejected: the issuer receives
+# nothing and pays no penalty (verified across 78,608 settled transactions, none
+# of which is negative).  A zero charge is therefore strictly dominated by any
+# positive one -- it forfeits income and buys no protection, because our reviewer
+# cost depends only on our acceptance limit.
+#
+# Of the 70 lines we have priced at zero, 65 turned out to have a positive
+# threshold; their median threshold is 12 and their 90th percentile is 81.  A
+# small floor charge collects the guaranteed 16x payment on the ones that are
+# genuinely fair and costs nothing on the rest.  Replaying every completed round,
+# a floor of 50 adds 15,650 points and improves 15 rounds while worsening none;
+# every floor between 10 and 250 improves the total, so the exact level is not a
+# knife edge.  The acceptance limit on these lines stays at zero: their
+# thresholds really are near zero, and raising the limit only buys other teams'
+# fraud (a floor of 50 on the limit as well gives back 3,878 points).
+MIN_CHARGE = 50.0
+
 
 def price_lines(analysis: "CaseAnalysis") -> None:
     for line in analysis.lines:
         if line.coverage == "excluded" or not line.related:
-            line.charge_price = 0.0
+            line.charge_price = MIN_CHARGE
             line.acceptance_limit = 0.0
             continue
-        best = max(line.estimated_fair_gross, line.conservative_fair_gross)
-        line.charge_price = round(CHARGE_FRACTION * best, 2)
-        line.acceptance_limit = round(LIMIT_FRACTION * best, 2)
+        central = line.estimated_fair_gross
+        line.charge_price = round(CHARGE_FRACTION * central, 2)
+        line.acceptance_limit = round(LIMIT_FRACTION * central, 2)
 
 
 def analyze_case(
@@ -332,18 +368,117 @@ def analyze_case(
     return analysis
 
 
-def payload_for(analysis: CaseAnalysis, printed: list[int] | None = None) -> list[dict]:
-    """One entry per line, filling anything the model dropped with zeros.
+LOW_CONFIDENCE_ZERO = 0.35
+REVIEW_RESCUE_CONFIDENCE = 0.60
+MAX_COVERAGE_REVIEW_LINES = 6
 
-    A missing index is submitted as 0/0 rather than left out. Both are scored the
-    same by the API, but sending it keeps the payload complete and auditable, and
-    a dropped line must never be a reason to withhold the whole submission.
+
+def coverage_review_candidates(analysis: CaseAnalysis) -> list[LineDecision]:
+    """Return only weakly supported zero decisions worth a second look."""
+    return [
+        line for line in analysis.lines
+        if line.confidence < LOW_CONFIDENCE_ZERO
+        and (line.coverage == "excluded" or not line.related)
+        and line.acceptance_limit == 0
+    ]
+
+
+def merge_coverage_review(
+    preliminary: CaseAnalysis,
+    review: CaseAnalysis,
+    candidate_indices: set[int],
+) -> tuple[CaseAnalysis, list[int]]:
+    """Apply only high-confidence rescues; a review can never erase a live price."""
+    merged = preliminary.model_copy(deep=True)
+    positions = {line.index: position for position, line in enumerate(merged.lines)}
+    rescued: list[int] = []
+    seen: set[int] = set()
+    for line in review.lines:
+        if line.index in seen:
+            raise RuntimeError(f"Coverage review returned duplicate line {line.index}")
+        seen.add(line.index)
+        if line.index not in candidate_indices or line.index not in positions:
+            continue
+        if (
+            line.coverage != "covered"
+            or not line.related
+            or line.confidence < REVIEW_RESCUE_CONFIDENCE
+            or line.estimated_fair_gross <= 0
+            or line.conservative_fair_gross <= 0
+        ):
+            continue
+        merged.lines[positions[line.index]] = line
+        rescued.append(line.index)
+    price_lines(merged)
+    return merged, sorted(rescued)
+
+
+def review_low_confidence_zeros(
+    game_id: int,
+    case_dir: Path,
+    preliminary: CaseAnalysis,
+    *,
+    timeout: float,
+) -> tuple[CaseAnalysis, list[int]]:
+    """Run a text-only audit of suspicious 0/0 lines and merge safe rescues."""
+    printed = set(invoice_indices(case_dir))
+    candidates = [
+        line for line in coverage_review_candidates(preliminary)
+        if line.index in printed
+    ][:MAX_COVERAGE_REVIEW_LINES]
+    if not candidates:
+        return preliminary, []
+
+    requested = [line.index for line in candidates]
+    prompt = text_context(case_dir)
+    prompt += (
+        "\n\nLOW-CONFIDENCE ZERO DECISIONS TO AUDIT:\n"
+        + json.dumps([line.model_dump() for line in candidates], indent=2)
+        + f"\n\nReview exactly these invoice indices: {requested}."
+    )
+    _, openai_key = credentials(require_openai=True)
+    client = OpenAI(api_key=openai_key, timeout=timeout, max_retries=0)
+    response = client.responses.create(
+        model=os.getenv("OPENAI_MODEL", "gpt-5-mini"),
+        instructions=INSTRUCTIONS + "\n\nSECOND-PASS ROLE:\n" + COVERAGE_REVIEW_INSTRUCTIONS,
+        input=prompt,
+        text={"format": {"type": "json_schema", "name": "coverage_review", "strict": True, "schema": CaseAnalysis.model_json_schema()}},
+        reasoning={"effort": "low"},
+        max_output_tokens=2000,
+        store=False,
+    )
+    review = CaseAnalysis.model_validate_json(response.output_text)
+    returned = [line.index for line in review.lines]
+    if sorted(returned) != sorted(requested) or len(returned) != len(set(returned)):
+        raise RuntimeError(
+            f"Coverage review index mismatch: requested {requested}, returned {returned}"
+        )
+    merged, rescued = merge_coverage_review(preliminary, review, set(requested))
+    ARTIFACTS.mkdir(exist_ok=True)
+    (ARTIFACTS / f"game_{game_id:02d}_analysis_coverage_review.json").write_text(
+        review.model_dump_json(indent=2), encoding="utf-8"
+    )
+    (ARTIFACTS / f"game_{game_id:02d}_analysis_reviewed.json").write_text(
+        merged.model_dump_json(indent=2), encoding="utf-8"
+    )
+    return merged, rescued
+
+
+def payload_for(analysis: CaseAnalysis, printed: list[int] | None = None) -> list[dict]:
+    """One entry per line, filling anything the model dropped with a floor charge.
+
+    A missing index is submitted rather than left out: sending it keeps the
+    payload complete and auditable, and a dropped line must never be a reason to
+    withhold the whole submission.  It carries ``MIN_CHARGE`` with a zero
+    acceptance limit for the same reason an excluded line does -- a charge that
+    turns out to be too high is rejected at no cost, so declining to charge only
+    forfeits income.
     """
     priced = {line.index: line for line in analysis.lines}
     if printed:
         for index in printed:
             if index not in priced:
-                logging.warning("Line %d missing from analysis; submitting it as zero", index)
+                logging.warning("Line %d missing from analysis; submitting the floor charge", index)
         invented = sorted(set(priced) - set(printed))
         if invented:
             logging.warning("Dropping model-invented line indices %s", invented)
@@ -355,7 +490,7 @@ def payload_for(analysis: CaseAnalysis, printed: list[int] | None = None) -> lis
         line = priced.get(index)
         payload.append({
             "index": index,
-            "charge_price": line.charge_price if line else 0.0,
+            "charge_price": line.charge_price if line else MIN_CHARGE,
             "acceptance_limit": line.acceptance_limit if line else 0.0,
         })
     return payload
@@ -403,6 +538,7 @@ def save_submission_artifact(game_id: int, stage: str, payload: list[dict], elap
         "model": os.getenv("OPENAI_MODEL", "gpt-5-mini"),
         "charge_fraction": CHARGE_FRACTION,
         "limit_fraction": LIMIT_FRACTION,
+        "min_charge": MIN_CHARGE,
         "payload": payload,
     }
     (ARTIFACTS / f"game_{game_id:02d}_submitted_{stage}.json").write_text(
@@ -415,8 +551,11 @@ def save_submission_artifact(game_id: int, stage: str, payload: list[dict], elap
 # finishes in time. A failed refinement must never erase a good preliminary.
 WINDOW_SECONDS = 60.0
 PRELIM_CAP = 50.0
+COVERAGE_REVIEW_CAP = 20.0
+COVERAGE_REVIEW_MIN_REMAINING = 16.0
 REFINE_MIN_REMAINING = 26.0
 SUBMIT_RESERVE = 6.0
+ENABLE_COVERAGE_REVIEW = os.getenv("ENABLE_COVERAGE_REVIEW", "true").lower() in {"1", "true", "yes"}
 ENABLE_REFINEMENT = os.getenv("ENABLE_REFINEMENT", "false").lower() in {"1", "true", "yes"}
 
 
@@ -427,16 +566,40 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None) -> Non
     case_dir = extract_case(game_id, get_key(game_id))
     printed = invoice_indices(case_dir)
 
+    # Insurance against losing the round outright. Game 28 was lost this way: 24s
+    # of pre-model latency left only a 30s model budget, the call timed out, and
+    # nothing at all was submitted. A missing submission is not neutral - every
+    # acceptance limit defaults to zero, so we wrongly reject every fair charge in
+    # the field and pay the 1.5x penalty on each.
+    #
+    # This payload needs no model call, so it lands within a second of the game
+    # opening, and it is never worse than submitting nothing: identical zero
+    # limits, but a floor charge that can only earn. Any later stage replaces it.
+    if printed and do_submit:
+        try:
+            insurance = [
+                {"index": index, "charge_price": MIN_CHARGE, "acceptance_limit": 0.0}
+                for index in printed
+            ]
+            validate_payload(insurance, printed)
+            submit(game_id, insurance)
+            save_submission_artifact(game_id, "insurance", insurance, elapsed())
+            logging.info("INSURANCE game %d: %d lines at %.1fs", game_id, len(insurance), elapsed())
+        except Exception:
+            logging.exception("Insurance submission failed for game %d; continuing", game_id)
+
     # The preliminary gets nearly the whole window. A 29-line invoice needs ~38s
     # even text-only, and a preliminary that times out means no submission at all,
     # which is far worse than never refining.
     budget = min(PRELIM_CAP, WINDOW_SECONDS - elapsed() - SUBMIT_RESERVE)
     if budget <= 1:
         raise RuntimeError(f"Only {budget:.1f}s of model budget remains; cannot make a safe submission")
-    # Small cases have ample headroom and benefit from the now photo-first image
-    # selection. Larger cases keep the proven fast text-only path.
+    # Small and medium cases have ample headroom and benefit from the now
+    # photo-first image selection. Game 24's 11-line text-only call took 20.7s,
+    # leaving enough room for one low-detail photo; larger cases retain the
+    # proven fast text-only path.
     preliminary = analyze_case(
-        game_id, case_dir, use_images=len(printed) <= 10, effort="low",
+        game_id, case_dir, use_images=len(printed) <= 15, effort="low",
         timeout=budget, stage="prelim",
     )
     payload = payload_for(preliminary, printed)
@@ -448,6 +611,49 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None) -> Non
     else:
         print(json.dumps(payload, indent=2))
         logging.warning("DRY RUN: preliminary for game %d not submitted", game_id)
+
+    candidates = coverage_review_candidates(preliminary)
+    remaining = WINDOW_SECONDS - elapsed()
+    if ENABLE_COVERAGE_REVIEW and candidates and remaining >= COVERAGE_REVIEW_MIN_REMAINING:
+        try:
+            reviewed, rescued = review_low_confidence_zeros(
+                game_id,
+                case_dir,
+                preliminary,
+                timeout=min(COVERAGE_REVIEW_CAP, remaining - SUBMIT_RESERVE),
+            )
+            if rescued:
+                reviewed_payload = payload_for(reviewed, printed)
+                validate_payload(reviewed_payload, printed)
+                if WINDOW_SECONDS - elapsed() < SUBMIT_RESERVE / 2:
+                    logging.warning(
+                        "Coverage review rescued %s but finished too late (%.1fs); preliminary stands",
+                        rescued,
+                        elapsed(),
+                    )
+                elif do_submit:
+                    submit(game_id, reviewed_payload)
+                    save_submission_artifact(game_id, "coverage_review", reviewed_payload, elapsed())
+                    logging.info(
+                        "COVERAGE REVIEW game %d rescued lines %s at %.1fs",
+                        game_id,
+                        rescued,
+                        elapsed(),
+                    )
+                else:
+                    print(json.dumps(reviewed_payload, indent=2))
+                    logging.warning("DRY RUN: coverage review rescued lines %s", rescued)
+            else:
+                logging.info("Coverage review confirmed all low-confidence zero lines")
+        except Exception:
+            logging.exception("Coverage review failed for game %d; preliminary stands", game_id)
+    elif candidates:
+        logging.info(
+            "Skipping coverage review for lines %s: enabled=%s, only %.1fs left",
+            [line.index for line in candidates],
+            ENABLE_COVERAGE_REVIEW,
+            remaining,
+        )
 
     if not ENABLE_REFINEMENT:
         logging.info("Refinement disabled pending evidence of out-of-sample benefit")

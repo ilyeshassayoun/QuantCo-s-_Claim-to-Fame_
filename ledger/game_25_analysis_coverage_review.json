@@ -1,0 +1,34 @@
+{
+  "lines": [
+    {
+      "index": 1,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 320.0,
+      "conservative_fair_gross": 240.0,
+      "confidence": 0.7,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 2,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 40.0,
+      "conservative_fair_gross": 20.0,
+      "confidence": 0.6,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 3,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 60.0,
+      "conservative_fair_gross": 40.0,
+      "confidence": 0.6,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    }
+  ]
+}

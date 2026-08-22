@@ -1,0 +1,86 @@
+{
+  "game_id": 25,
+  "stage": "prelim",
+  "submitted_at": "2026-08-22T18:03:20.513539+00:00",
+  "elapsed_seconds": 18.695,
+  "model": "gpt-5-mini",
+  "charge_fraction": 0.9,
+  "limit_fraction": 1.0,
+  "payload": [
+    {
+      "index": 1,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 2,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 3,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 4,
+      "charge_price": 270.0,
+      "acceptance_limit": 300.0
+    },
+    {
+      "index": 5,
+      "charge_price": 648.0,
+      "acceptance_limit": 720.0
+    },
+    {
+      "index": 6,
+      "charge_price": 540.0,
+      "acceptance_limit": 600.0
+    },
+    {
+      "index": 7,
+      "charge_price": 198.0,
+      "acceptance_limit": 220.0
+    },
+    {
+      "index": 8,
+      "charge_price": 81.0,
+      "acceptance_limit": 90.0
+    },
+    {
+      "index": 9,
+      "charge_price": 16.2,
+      "acceptance_limit": 18.0
+    },
+    {
+      "index": 10,
+      "charge_price": 202.5,
+      "acceptance_limit": 225.0
+    },
+    {
+      "index": 11,
+      "charge_price": 371.7,
+      "acceptance_limit": 413.0
+    },
+    {
+      "index": 12,
+      "charge_price": 90.0,
+      "acceptance_limit": 100.0
+    },
+    {
+      "index": 13,
+      "charge_price": 756.0,
+      "acceptance_limit": 840.0
+    },
+    {
+      "index": 14,
+      "charge_price": 198.0,
+      "acceptance_limit": 220.0
+    },
+    {
+      "index": 15,
+      "charge_price": 45.0,
+      "acceptance_limit": 50.0
+    }
+  ]
+}

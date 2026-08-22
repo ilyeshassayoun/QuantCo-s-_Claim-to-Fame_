@@ -1,5 +1,9 @@
 # Harissa Eagles — Strategy and Performance Report
 
+> **Superseded snapshot:** This report preserves the game-16 analysis for audit
+> history. The current game-28 score, diagnosis, algorithms, and implementation
+> roadmap are in `collab/STRATEGY_ALGORITHM_ROADMAP.md`.
+
 **Snapshot:** 22 August 2026, immediately after game 16  
 **Team:** Harissa Eagles  
 **Official standing:** 6th of 17 teams, **+6,467.28 points**

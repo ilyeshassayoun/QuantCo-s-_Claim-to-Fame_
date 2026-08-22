@@ -1,0 +1,32 @@
+{
+  "game_id": 29,
+  "stage": "prelim",
+  "submitted_at": "2026-08-22T18:53:48.667907+00:00",
+  "elapsed_seconds": 16.547,
+  "model": "gpt-5-mini",
+  "charge_fraction": 0.9,
+  "limit_fraction": 1.0,
+  "min_charge": 50.0,
+  "payload": [
+    {
+      "index": 1,
+      "charge_price": 405.0,
+      "acceptance_limit": 450.0
+    },
+    {
+      "index": 2,
+      "charge_price": 4680.0,
+      "acceptance_limit": 5200.0
+    },
+    {
+      "index": 3,
+      "charge_price": 198.0,
+      "acceptance_limit": 220.0
+    },
+    {
+      "index": 4,
+      "charge_price": 90.0,
+      "acceptance_limit": 100.0
+    }
+  ]
+}

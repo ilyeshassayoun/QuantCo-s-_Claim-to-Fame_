@@ -19,12 +19,25 @@ US = "harissa eagles"
 
 
 def fetch(game_id: int):
+    """Every public transaction of a completed game, across all result pages.
+
+    The endpoint paginates.  A single unpaginated ``page_size=1000`` request
+    silently truncated long games (game 8 has 1,248 rows per team), which lost
+    real settled transactions and made the reconstructed score disagree with the
+    official leaderboard cell.
+    """
     with api_session() as session:
-        names = [i["team_name"] for i in session.get(f"{LEADERBOARD}/matrix", timeout=20).json()["items"]]
+        names = [i["team_name"] for i in session.get(f"{LEADERBOARD}/matrix", params={"page_size": 100}, timeout=20).json()["items"]]
         rows = []
         for team in names:
-            params = {"team": team, "game_id": game_id, "page_size": 1000}
-            rows.extend(session.get(f"{LEADERBOARD}/transactions", params=params, timeout=30).json()["items"])
+            page = 1
+            while True:
+                params = {"team": team, "game_id": game_id, "page_size": 1000, "page": page}
+                body = session.get(f"{LEADERBOARD}/transactions", params=params, timeout=30).json()
+                rows.extend(body["items"])
+                if page >= body.get("total_pages", 1):
+                    break
+                page += 1
     unique = {(r["issuer"], r["reviewer"], r["line_item_index"]): r for r in rows}
     return names, list(unique.values())
 
@@ -65,40 +78,65 @@ def reconstruct(names, rows):
     return charge, limit, t_lo, t_hi
 
 
-def payoff(lines, charge, limit, thresholds, opponents):
-    """Net for us across every matchup, per the official payoff table.
+def payoff(lines, charge, limit, thresholds, opponents, caps=None, cap_multiple=4.0):
+    """Net for us across every matchup under an explicit cap assumption.
 
-    An accepted charge is paid in full even when it exceeds the hidden fair-value
-    threshold.  Earlier versions incorrectly capped accepted fraud at ``4 * t``;
-    that understates the issuer upside and fails to reproduce official scores
-    (most visibly game 22).
+    The official cap ``c`` is secret, shared per line, at least ``4 * t``, and
+    subject to an undisclosed absolute floor.  Callers can pass exact/assumed
+    ``caps``.  Without them this uses ``4 * t`` as a lower-cap sensitivity bound,
+    not as a claim that the secret cap is known.  Public transaction amounts may
+    themselves be capped settlements and therefore are not always original
+    submitted charges.
     """
     gets = pays = 0.0
     for idx, (a, b) in lines.items():
         t = thresholds[idx]
+        cap = caps[idx] if caps and idx in caps else cap_multiple * t
         for opp in opponents:
             # us as handyman
             if a > 0:
                 if a <= t:
                     gets += a
                 elif a <= limit.get((opp, idx), 0.0):
-                    gets += a
+                    gets += min(a, cap)
             # us as insurance
             aj = charge.get((opp, idx), 0.0)
             if aj > 0:
                 if aj <= t:
                     pays += aj if aj <= b else 1.5 * aj
                 elif aj <= b:
-                    pays += aj
+                    pays += min(aj, cap)
     return gets - pays
 
 
-def payoff_by_line(lines, charge, limit, thresholds, opponents):
+def payoff_by_line(lines, charge, limit, thresholds, opponents, caps=None, cap_multiple=4.0):
     """Return the independently additive payoff contribution of every line."""
     return {
-        idx: payoff({idx: pair}, charge, limit, thresholds, opponents)
+        idx: payoff(
+            {idx: pair}, charge, limit, thresholds, opponents,
+            caps=caps, cap_multiple=cap_multiple,
+        )
         for idx, pair in lines.items()
     }
+
+
+def settled_score_by_line(rows, team=US):
+    """Exactly attribute an official score from already-settled public rows.
+
+    ``amount`` is the issuer's settled receipt.  On a wrongful fair rejection
+    the reviewer pays that amount plus the 50% lawyer penalty; all other settled
+    reviewer payments equal ``amount``.  This avoids pretending that a capped
+    public settlement reveals the original submitted charge or reviewer limit.
+    """
+    components = defaultdict(float)
+    for row in rows:
+        idx = row["line_item_index"]
+        amount = row["amount"]
+        if row["issuer"] == team:
+            components[idx] += amount
+        if row["reviewer"] == team:
+            components[idx] -= amount if row["accepted"] else 1.5 * amount
+    return dict(components)
 
 
 def main() -> None:
@@ -118,12 +156,12 @@ def main() -> None:
         print(f"  line {i}: t ~ {thresholds[i]:>9.2f}   bracket ({t_lo[i]:.0f}, {hi})")
 
     actual = {i: (charge.get((US, i), 0.0), limit.get((US, i), 0.0)) for i in indices}
-    components = payoff_by_line(actual, charge, limit, thresholds, opponents)
-    print(f"\nOur reconstructed submission scores {sum(components.values()):+.2f}")
-    print(f"{'line':>6}{'charge':>12}{'limit':>12}{'net':>14}")
+    components = settled_score_by_line(rows)
+    print(f"\nOur exact settled public score is {sum(components.values()):+.2f}")
+    print(f"{'line':>6}{'observed a':>12}{'inferred b':>12}{'net':>14}")
     for idx in indices:
         own_charge, own_limit = actual[idx]
-        print(f"{idx:>6}{own_charge:>12.2f}{own_limit:>12.2f}{components[idx]:>+14.2f}")
+        print(f"{idx:>6}{own_charge:>12.2f}{own_limit:>12.2f}{components.get(idx, 0.0):>+14.2f}")
     print()
 
     analysis_paths = [

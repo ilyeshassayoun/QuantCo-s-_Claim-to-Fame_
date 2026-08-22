@@ -1,0 +1,56 @@
+{
+  "game_id": 19,
+  "stage": "prelim",
+  "submitted_at": "2026-08-22T16:47:31.939203+00:00",
+  "elapsed_seconds": 15.575,
+  "model": "gpt-5-mini",
+  "charge_fraction": 0.9,
+  "limit_fraction": 1.0,
+  "payload": [
+    {
+      "index": 1,
+      "charge_price": 990.0,
+      "acceptance_limit": 1100.0
+    },
+    {
+      "index": 2,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 3,
+      "charge_price": 1417.5,
+      "acceptance_limit": 1575.0
+    },
+    {
+      "index": 4,
+      "charge_price": 1242.0,
+      "acceptance_limit": 1380.0
+    },
+    {
+      "index": 5,
+      "charge_price": 162.0,
+      "acceptance_limit": 180.0
+    },
+    {
+      "index": 6,
+      "charge_price": 135.0,
+      "acceptance_limit": 150.0
+    },
+    {
+      "index": 7,
+      "charge_price": 162.0,
+      "acceptance_limit": 180.0
+    },
+    {
+      "index": 8,
+      "charge_price": 0.0,
+      "acceptance_limit": 0.0
+    },
+    {
+      "index": 9,
+      "charge_price": 90.0,
+      "acceptance_limit": 100.0
+    }
+  ]
+}

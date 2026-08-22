@@ -1,0 +1,24 @@
+{
+  "lines": [
+    {
+      "index": 1,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 60.0,
+      "conservative_fair_gross": 45.0,
+      "confidence": 0.8,
+      "charge_price": 54.0,
+      "acceptance_limit": 60.0
+    },
+    {
+      "index": 2,
+      "coverage": "covered",
+      "related": true,
+      "estimated_fair_gross": 500.0,
+      "conservative_fair_gross": 420.0,
+      "confidence": 0.7,
+      "charge_price": 450.0,
+      "acceptance_limit": 500.0
+    }
+  ]
+}
