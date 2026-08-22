@@ -15,8 +15,8 @@ from claim_runner import ARTIFACTS, analyze_case, extract_case, get_key
 from simulate import US, fetch, payoff, reconstruct
 
 CACHE = Path("backtest_cache")
-CHARGE_GRID = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-LIMIT_GRID = (0.2, 0.3, 0.4, 0.5, 0.6, 0.8)
+CHARGE_GRID = (0.5, 0.7, 0.8, 0.9, 1.0, 1.1)
+LIMIT_GRID = (0.4, 0.6, 0.8, 1.0, 1.2, 1.5)
 
 
 def estimates(game_id: int) -> dict[int, float] | None:
@@ -94,7 +94,7 @@ def main() -> None:
     for (cf, lf), total in totals.items():
         scores = [s[(cf, lf)] for s in per_game.values()]
         rows.append((share(cf, lf), cf, lf, total, min(scores), sum(v < 0 for v in scores)))
-    rows.sort(reverse=True)
+    rows.sort(key=lambda r: r[3], reverse=True)
     print(f"\n{'chg':>6}{'lim':>6}{'%of best':>10}{'total':>12}{'worst':>10}{'neg games':>11}")
     for sh, cf, lf, total, worst, negatives in rows[:12]:
         print(f"{cf:>6.2f}{lf:>6.2f}{sh * 100:>9.0f}%{total:>12.0f}{worst:>10.0f}{negatives:>11d}")
