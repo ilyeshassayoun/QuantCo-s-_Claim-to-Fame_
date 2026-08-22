@@ -1,0 +1,150 @@
+For candidate issuer charge `a`, maximize posterior expected income:
+
+```text
+N * a * P(T >= a)
++ sum_j E[min(a,c(T)) * 1(T < a) * P(B_j >= a | context)]
+```
+
+For reviewer decisions, accept opponent charge `x` only when:
+
+```text
+E[x * 1(T >= x) + min(x,c(T)) * 1(T < x)]
+<= 1.5 * x * P(T >= x)
+```
+
+When fraud payment equals `x`, the break-even condition reduces to
+`P(T >= x) >= 2/3`.
+
+Fit opponent acceptance as a monotone decreasing function of normalized charge using
+isotonic regression or a partially pooled monotone model. Accept/reject observations
+only bracket opponent limits; they do not reveal exact values.
+
+Do not activate the posterior optimizer merely because its unit tests pass. The current
+experimental optimizer has not yet earned production promotion.
+
+### 10. Validate chronologically and against censoring uncertainty
+
+For test round `g`, fit and calibrate using only rounds `< g`. Score the candidate against
+the real completed field across lower, central, and upper locations inside threshold and
+opponent-limit brackets.
+
+Report, relative to the exact deployed baseline:
+
+- cumulative score delta;
+- issuer-income delta;
+- reviewer-cost delta;
+- median round delta;
+- worst round and 10% CVaR;
+- negative-round count;
+- total excluding the best round;
+- round-level paired bootstrap interval;
+- submission availability and latency percentiles.
+
+Promotion requires all of:
+
+- positive central rolling-origin score delta;
+- non-negative total after removing the best round;
+- no material loss in the pessimistic censoring scenario;
+- no reduction in complete-submission reliability;
+- benefit across multiple holdout rounds, not one jackpot;
+- a feature flag and immediate rollback path.
+
+Reject and document candidates that fail. Do not repeatedly rediscover failed global,
+category, size-band, confidence-conditioned, or absolute-limit policies without new
+evidence.
+
+## Failure behavior
+
+Specify and test the safest transition for:
+
+- schedule/key DNS failure;
+- slow key server and bounded retry;
+- malformed or partially extracted archive;
+- unsafe ZIP member;
+- missing or ambiguous invoice positions;
+- PDF/OCR failure;
+- missing photo;
+- historical-index failure;
+- model timeout;
+- invalid or partial model JSON;
+- critic timeout or index mismatch;
+- PUT timeout;
+- malformed, contradictory, or incomplete PUT response;
+- duplicate watcher start;
+- cancellation or deadline expiration.
+
+The general recovery order is:
+
+```text
+last unambiguous generation
+> complete local retrieval fallback
+> complete insurance payload
+> no submission
+```
+
+Never replace a stronger unambiguous generation with a weaker fallback.
+
+## Implementation and communication requirements
+
+- Use the existing modules and immutable ledger where appropriate; avoid parallel
+  duplicate implementations.
+- Add deterministic unit tests plus at least one completed-case regression fixture for
+  every scoring behavior changed.
+- Run the full test suite, compilation checks, and diff validation.
+- Benchmark before and after on the same fixtures.
+- Do not restart a live watcher while a submission is in progress.
+- After deployment, verify the lease, insurance timing, retrieval timing, model timing,
+  final submitted artifact, and next scheduled game.
+- Monitor the first live result, but describe it as one observation rather than proof.
+
+## Deliverable
+
+Lead with what was actually implemented. Return:
+
+1. measured baseline and identified bottleneck;
+2. exact files changed;
+3. architecture and state machine actually present after the change;
+4. score algorithm and estimator changes;
+5. tests and benchmark results;
+6. chronological replay and censoring-sensitivity results;
+7. live deployment state: watcher PID/revision, last generation, next game;
+8. remaining risks and rollback command/configuration;
+9. ranked next implementation steps.
+
+Do not return a speculative redesign as if it were completed work. Clearly separate:
+
+- implemented and live;
+- implemented but offline;
+- proposed and not yet validated.
+
+---
+
+are you prepared for the next round
+
+---
+
+improve your strategy to beat the other teams in the next round
+
+---
+
+<task-notification>
+<task-id>budjqfp4p</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-yazidhosni-QuantCo-s--Claim-to-Fame-/2b5f8408-fbd5-4e81-8e15-f0d0d770d018/tasks/budjqfp4p.output</output-file>
+<status>completed</status>
+<summary>Background command "Monitor game 34" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+are you ready
+
+---
+
+<task-notification>
+<task-id>b9y2yoj2c</task-id>
+<tool-use-id>toolu_018Tsns6EQ5fND4UsekoYJko</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-yazidhosni-QuantCo-s--Claim-to-Fame-/2b5f8408-fbd5-4e81-8e15-f0d0d770d018/tasks/b9y2yoj2c.output</output-file>
+<status>completed</status>
+<summary>Background command "Verify game 35 with the new insurance" completed (exit code 0)</summary>
+</task-notification>
