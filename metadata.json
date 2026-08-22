@@ -1,0 +1,30 @@
+{
+  "cli_version": "0.10.2",
+  "checkpoint_id": "01M0N2F8DA7XC5TV9H0T3VH1X5",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "backtest_cache/est_13.json",
+    "backtest_cache/est_14.json",
+    "backtest_cache/field_13.json",
+    "backtest_cache/field_14.json",
+    "claim_runner.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 5583,
+    "cache_read_tokens": 1076084,
+    "output_tokens": 4594,
+    "api_call_count": 4
+  }
+}
