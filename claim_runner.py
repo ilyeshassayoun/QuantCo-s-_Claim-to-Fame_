@@ -248,7 +248,12 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
             "and no others. Do not skip a line, even one you judge worthless - price it zero instead."
         )
     content: list[dict] = [{"type": "input_text", "text": prompt_text}]
-    content.extend({"type": "input_image", "image_url": url, "detail": "low"} for url in visual_context(case_dir))
+    # A long invoice spends its budget on lines rather than pictures: on the 39-line
+    # case the images pushed the call from 32s to 57s, past the 60s window.
+    images = [] if len(printed) > 25 else visual_context(case_dir)
+    if not images and printed:
+        logging.info("Skipping images: %d invoice lines", len(printed))
+    content.extend({"type": "input_image", "image_url": url, "detail": "low"} for url in images)
     # One sufficiently long attempt is safer than two short attempts inside the
     # game's fixed 60-second submission window.
     # Overhead before the call is roughly 4-7s (poll, key, decrypt, extract) and the
