@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import time
 import zipfile
@@ -153,6 +154,25 @@ def text_context(case_dir: Path) -> str:
     return "".join(chunks)[:80_000]
 
 
+def invoice_indices(case_dir: Path) -> list[int]:
+    """Line numbers printed on the invoices.
+
+    The model occasionally returns fewer decisions than the invoice has lines, and
+    an omitted line defaults to a zero charge, forfeiting its income. Feeding the
+    printed numbers back in keeps the set complete.
+    """
+    found: set[int] = set()
+    for path in sorted(case_dir.rglob("*.pdf")):
+        try:
+            with pymupdf.open(path) as document:
+                text = "\n".join(page.get_text("text") for page in document)
+        except Exception as exc:
+            logging.warning("Could not read line numbers from %s: %s", path, exc)
+            continue
+        found.update(int(match) for match in re.findall(r"^(\d{1,3})$", text, re.MULTILINE))
+    return sorted(found)
+
+
 def image_data_url(image: Image.Image) -> str:
     image = image.convert("RGB")
     image.thumbnail((1200, 1200))
@@ -194,13 +214,15 @@ For excluded or unrelated lines, both prices must be zero. Do not invent invoice
 
 # Both prices are derived from the estimates rather than taken from the model.
 # Fractions come from replaying finished games against the real field (backtest.py).
-# Games 1-9 as a whole peak at 0.80/0.40, but the recent games favour 0.60/0.40 and
-# 0.80 drops out of their top ten entirely: as opponents tighten their limits, a
-# charge above t is rejected more often and the fraud-zone upside shrinks. 0.60/0.40
-# wins the recent sample and is the only pair with a positive worst-case game over
-# the full sample. The limit sits far below the estimate because wrongful acceptance
-# costs the whole amount while wrongful rejection costs only the 0.5a penalty.
-CHARGE_FRACTION = 0.60
+# Ranked by the average share of each game's own best score, so that one
+# high-magnitude round cannot dominate the way a raw total does. Over games 1-10
+# that puts 0.80/0.40 first at 67%, against 55% for a 0.60 charge, worth roughly
+# 3.8k a round; the cost is one game of nine going mildly negative. Three- and
+# four-game recent windows disagree with each other (0.60 versus 0.90), so they are
+# too noisy to override the full sample, and 0.80 sits between them either way.
+# The limit stays far below the estimate because wrongful acceptance costs the
+# whole amount while wrongful rejection costs only the 0.5a penalty.
+CHARGE_FRACTION = 0.80
 LIMIT_FRACTION = 0.40
 
 
@@ -217,18 +239,29 @@ def price_lines(analysis: "CaseAnalysis") -> None:
 
 def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     _, openai_key = credentials(require_openai=True)
-    content: list[dict] = [{"type": "input_text", "text": text_context(case_dir)}]
+    printed = invoice_indices(case_dir)
+    prompt_text = text_context(case_dir)
+    if printed:
+        prompt_text += (
+            f"\n\nThe invoices print these line numbers: {printed}. "
+            "Return exactly one decision per printed line, using those numbers as the index, "
+            "and no others. Do not skip a line, even one you judge worthless - price it zero instead."
+        )
+    content: list[dict] = [{"type": "input_text", "text": prompt_text}]
     content.extend({"type": "input_image", "image_url": url, "detail": "low"} for url in visual_context(case_dir))
     # One sufficiently long attempt is safer than two short attempts inside the
     # game's fixed 60-second submission window.
-    client = OpenAI(api_key=openai_key, timeout=45.0, max_retries=0)
+    # Overhead before the call is roughly 4-7s (poll, key, decrypt, extract) and the
+    # submit after it under a second, so 50s still lands inside the 60s window. A
+    # timeout means no submission at all, which is far worse than a late one.
+    client = OpenAI(api_key=openai_key, timeout=50.0, max_retries=0)
     model = os.getenv("OPENAI_MODEL", "gpt-5-mini")
     response = client.responses.create(
         model=model,
         instructions=INSTRUCTIONS,
         input=[{"role": "user", "content": content}],
         text={"format": {"type": "json_schema", "name": "case_analysis", "strict": True, "schema": CaseAnalysis.model_json_schema()}},
-        reasoning={"effort": "low"},
+        reasoning={"effort": os.getenv("OPENAI_EFFORT", "low")},
         max_output_tokens=5000,
         store=False,
     )
@@ -237,6 +270,9 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     indices = [line.index for line in analysis.lines]
     if len(indices) != len(set(indices)):
         raise RuntimeError("Model returned duplicate line indices")
+    dropped = [i for i in printed if i not in indices]
+    if dropped:
+        logging.warning("Model omitted invoice lines %s; they default to a zero charge", dropped)
     ARTIFACTS.mkdir(exist_ok=True)
     (ARTIFACTS / f"game_{game_id:02d}_analysis.json").write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
     return analysis

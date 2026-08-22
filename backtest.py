@@ -79,10 +79,25 @@ def main() -> None:
         best = max(scores.items(), key=lambda kv: kv[1])
         print(f"  game {game_id}: {len(indices)} lines, best {best[0]} -> {best[1]:+.0f}")
 
-    print(f"\n{'chg':>6}{'lim':>6}{'total':>12}{'worst game':>13}")
-    for (cf, lf), total in sorted(totals.items(), key=lambda kv: -kv[1])[:12]:
-        worst = min((s[(cf, lf)] for s in per_game.values()), default=0.0)
-        print(f"{cf:>6.2f}{lf:>6.2f}{total:>12.0f}{worst:>13.0f}")
+    # Raw total lets one high-magnitude round dominate, so rank on the share of
+    # each game's own best that a pair captures - every game then counts equally.
+    best_per_game = {g: max(s.values()) for g, s in per_game.items()}
+
+    def share(cf: float, lf: float) -> float:
+        vals = []
+        for g, s in per_game.items():
+            top = best_per_game[g]
+            vals.append(s[(cf, lf)] / top if top > 0 else 0.0)
+        return sum(vals) / len(vals) if vals else 0.0
+
+    rows = []
+    for (cf, lf), total in totals.items():
+        scores = [s[(cf, lf)] for s in per_game.values()]
+        rows.append((share(cf, lf), cf, lf, total, min(scores), sum(v < 0 for v in scores)))
+    rows.sort(reverse=True)
+    print(f"\n{'chg':>6}{'lim':>6}{'%of best':>10}{'total':>12}{'worst':>10}{'neg games':>11}")
+    for sh, cf, lf, total, worst, negatives in rows[:12]:
+        print(f"{cf:>6.2f}{lf:>6.2f}{sh * 100:>9.0f}%{total:>12.0f}{worst:>10.0f}{negatives:>11d}")
 
 
 if __name__ == "__main__":
