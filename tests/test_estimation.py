@@ -3,56 +3,72 @@ from __future__ import annotations
 import math
 import unittest
 
-import line_index as li
+import historical_retrieval as hr
+import invoice_lines as il
+import live_pricing
 import opponent_model as om
 import optimizer as opt
 import threshold_model as tm
 
 
-def indexed(game, index, description, unit, quantity, t_low, t_high, estimate=100.0):
-    return li.IndexedLine(
-        game=game, index=index, description=description,
-        category=li.C.classify(description), unit=unit, quantity=quantity,
-        quantity_basis=li.C.quantity_kind(unit), estimate=estimate,
-        t_low=t_low, t_high=t_high, tokens=tuple(li.tokens(description)),
+def comparable(game, index, description, unit, quantity, t_low, t_high):
+    import categories
+
+    return hr.Comparable(
+        game=game, index=index, description=description, quantity=quantity, unit=unit,
+        category=categories.classify(description), threshold_low=t_low, threshold_high=t_high,
     )
 
 
+def current(description, unit, quantity):
+    return il.InvoiceLine(index=1, description=description, quantity=quantity, unit=unit)
+
+
 class RetrievalTests(unittest.TestCase):
-    CORPUS = [
-        indexed(1, 1, "Large-area structural drying of the cellar", "m²", 40, 800, 900),
-        indexed(2, 1, "Contractor administration fee", "flat rate", 1, 0, 20),
-        indexed(3, 1, "Replace laptop screen after impact", "pcs", 1, 100, 170),
+    HISTORY = [
+        comparable(1, 1, "Large-area structural drying of the cellar", "m²", 40, 800, 900),
+        comparable(2, 1, "Contractor administration fee", "flat rate", 1, 0, 20),
+        comparable(3, 1, "Replace laptop screen after impact", "pcs", 1, 100, 170),
     ]
 
     def test_the_nearest_comparable_line_ranks_first(self) -> None:
-        index = li.Index(self.CORPUS)
+        matches = hr.rank_matches(current("Structural drying of cellar walls", "m²", 25),
+                                  self.HISTORY, limit=3)
 
-        result = index.query("Structural drying of cellar walls", unit="m²")
+        self.assertTrue(matches)
+        self.assertEqual(matches[0][1].game, 1)
 
-        self.assertEqual(result.neighbours[0][1].index, 1)
-        self.assertEqual(result.neighbours[0][1].game, 1)
+    def test_unmatched_text_retrieves_nothing(self) -> None:
+        matches = hr.rank_matches(current("helicopter charter offshore platform", "pcs", 1),
+                                  self.HISTORY, limit=3)
 
-    def test_an_incompatible_quantity_basis_is_demoted(self) -> None:
-        index = li.Index(self.CORPUS)
-        per_area = index.query("structural drying", unit="m²")
-        flat = index.query("structural drying", unit="flat rate")
+        self.assertEqual(matches, [])
 
-        self.assertGreater(per_area.similarity, flat.similarity)
+    def test_measured_work_is_rescaled_by_quantity(self) -> None:
+        # 40 m2 bracketed at (800, 900) is a midpoint of 850, so 21.25 per m2;
+        # 25 m2 of the same work should imply about 531.
+        implied = hr.implied_threshold(
+            current("Large-area structural drying of the cellar", "m²", 25), self.HISTORY[0]
+        )
 
-    def test_unmatched_text_returns_nothing_to_price_from(self) -> None:
-        index = li.Index(self.CORPUS)
+        self.assertAlmostEqual(implied, 531.25, places=2)
 
-        result = index.query("helicopter charter to offshore platform", unit="pcs")
+    def test_a_bundle_is_never_multiplied_by_its_piece_count(self) -> None:
+        # "3 pcs" of a bundled service is one scope. Rescaling would invent money.
+        implied = hr.implied_threshold(
+            current("Replace laptop screen after impact", "pcs", 3), self.HISTORY[2]
+        )
 
-        self.assertEqual(result.sample_size, 0)
-        self.assertIsNone(result.rate_quantiles())
+        self.assertAlmostEqual(implied, 135.0, places=2)
 
-    def test_measured_lines_report_a_per_unit_rate(self) -> None:
-        # 40 m2 with a threshold bracket of (800, 900) is roughly 21 per m2.
-        line = self.CORPUS[0]
-        self.assertAlmostEqual(line.rate_low, 20.0)
-        self.assertAlmostEqual(line.rate_high, 22.5)
+    def test_an_open_bracket_uses_its_proven_lower_bound(self) -> None:
+        open_above = comparable(4, 1, "Damage assessment and inspection", "flat rate", 1,
+                                620.0, float("inf"))
+
+        implied = hr.implied_threshold(current("Damage assessment and inspection", "flat rate", 1),
+                                       open_above)
+
+        self.assertAlmostEqual(implied, 620.0)
 
 
 class CensoredLikelihoodTests(unittest.TestCase):
@@ -144,6 +160,26 @@ class OptimizerTests(unittest.TestCase):
 
         self.assertEqual(decision.charge, opt.MIN_CHARGE)
         self.assertEqual(decision.limit, 0.0)
+
+    def test_live_optimizer_is_constrained_by_the_estimate_interval(self) -> None:
+        context = live_pricing.PricingContext(
+            threshold=self.FlatModel(),
+            calibration=tm.FairnessCalibration([]),
+            acceptance=om.AcceptanceCurve(),
+            observations=100,
+            rounds=20,
+        )
+        original = opt.decide
+        opt.decide = lambda *a, **k: opt.Decision(500.0, 40.0, 0.0, 0.0)
+        try:
+            decision = context.decide(200.0, "skilled labour", conservative=150.0)
+        finally:
+            opt.decide = original
+
+        # Posterior charge cannot escape [conservative, 90% of central], while
+        # the reviewer limit cannot be pushed below central.
+        self.assertEqual(decision.charge, 180.0)
+        self.assertEqual(decision.limit, 200.0)
 
 
 if __name__ == "__main__":

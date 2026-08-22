@@ -25,7 +25,6 @@ submission path.
 from __future__ import annotations
 
 import math
-import statistics as st
 from dataclasses import dataclass, field
 
 INF = float("inf")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import claim_runner
 from claim_runner import (
     CaseAnalysis,
     LineDecision,
@@ -10,6 +11,7 @@ from claim_runner import (
     coverage_review_candidates,
     invoice_indices,
     merge_coverage_review,
+    merge_high_exposure_review,
     payload_for,
     price_lines,
     validate_payload,
@@ -66,6 +68,13 @@ class PayloadTests(unittest.TestCase):
 
         self.assertEqual(line.conservative_fair_gross, 100)
 
+    def test_live_schema_requires_structural_fields_but_old_artifacts_keep_defaults(self) -> None:
+        schema = claim_runner.strict_case_schema()
+        decision = schema["$defs"]["LineDecision"]
+
+        self.assertEqual(set(decision["required"]), set(decision["properties"]))
+        self.assertNotIn("default", decision["properties"]["betterment_applied"])
+
     def test_related_upgrade_preserves_positive_like_for_like_baseline(self) -> None:
         line = LineDecision(
             index=1,
@@ -80,6 +89,43 @@ class PayloadTests(unittest.TestCase):
 
         self.assertEqual(line.coverage, "uncertain")
         self.assertEqual(line.estimated_fair_gross, 1300)
+
+    def test_betterment_is_capped_to_the_covered_baseline(self) -> None:
+        line = LineDecision(
+            index=1,
+            coverage="covered",
+            related=True,
+            estimated_fair_gross=2400,
+            conservative_fair_gross=1800,
+            confidence=0.8,
+            betterment_applied=True,
+            covered_baseline_gross=1250,
+            charge_price=0,
+            acceptance_limit=0,
+        )
+
+        self.assertEqual(line.estimated_fair_gross, 1250)
+        self.assertEqual(line.conservative_fair_gross, 1250)
+
+    def test_high_exposure_review_can_only_apply_a_material_confident_reduction(self) -> None:
+        preliminary = CaseAnalysis(lines=[self.line(12, estimate=4500, conservative=3500, confidence=0.6)])
+        review = CaseAnalysis(lines=[self.line(12, estimate=2600, conservative=2200, confidence=0.8)])
+
+        merged, reduced = merge_high_exposure_review(preliminary, review, {12})
+
+        self.assertEqual(reduced, [12])
+        self.assertEqual(merged.lines[0].estimated_fair_gross, 2600)
+        self.assertEqual(merged.lines[0].charge_price, 2340)
+        self.assertEqual(merged.lines[0].acceptance_limit, 2600)
+
+    def test_high_exposure_review_cannot_raise_or_make_a_tiny_change(self) -> None:
+        preliminary = CaseAnalysis(lines=[self.line(12, estimate=4500, conservative=3500, confidence=0.6)])
+        review = CaseAnalysis(lines=[self.line(12, estimate=4000, conservative=3500, confidence=0.9)])
+
+        merged, reduced = merge_high_exposure_review(preliminary, review, {12})
+
+        self.assertEqual(reduced, [])
+        self.assertEqual(merged.lines[0].estimated_fair_gross, 4500)
 
     def test_missing_lines_are_filled_and_invented_lines_are_dropped(self) -> None:
         analysis = CaseAnalysis(lines=[
@@ -239,6 +285,98 @@ class InsurancePayloadTests(unittest.TestCase):
         self.assertTrue(all(item["acceptance_limit"] == 0.0 for item in insurance))
         self.assertTrue(all(item["charge_price"] > 0 for item in insurance))
         self.assertEqual([item["index"] for item in insurance], printed)
+
+
+class RetrievalFallbackTests(unittest.TestCase):
+    """When the estimator dies, the round is priced from settled comparables."""
+
+    def test_unrecognised_text_keeps_the_flat_floor(self) -> None:
+        prices = claim_runner.retrieval_prices(24, ROOT / "cases" / "case_24", [1, 2, 3])
+
+        self.assertEqual(set(prices), {1, 2, 3})
+        self.assertTrue(all(value >= MIN_CHARGE for value in prices.values()))
+
+    def test_a_failed_analysis_still_submits_a_priced_payload(self) -> None:
+        sent = {}
+
+        def fake_submit(game_id, payload, deadline=None):
+            sent["game"] = game_id
+            sent["payload"] = payload
+            return payload
+
+        original_submit = claim_runner.submit
+        original_save = claim_runner.save_submission_artifact
+        claim_runner.submit = fake_submit
+        claim_runner.save_submission_artifact = lambda *a, **k: None
+        try:
+            submitter = claim_runner.RoundSubmitter(
+                24, list(range(1, 12)), do_submit=True, elapsed=lambda: 30.0
+            )
+            claim_runner.submit_retrieval_fallback(submitter, ROOT / "cases" / "case_24")
+        finally:
+            claim_runner.submit = original_submit
+            claim_runner.save_submission_artifact = original_save
+
+        self.assertEqual(sent["game"], 24)
+        self.assertEqual([item["index"] for item in sent["payload"]], list(range(1, 12)))
+        # Settled comparables now protect both sides of the fallback.
+        self.assertTrue(any(item["acceptance_limit"] > 0.0 for item in sent["payload"]))
+        self.assertTrue(all(item["charge_price"] >= MIN_CHARGE for item in sent["payload"]))
+
+    def test_a_fallback_failure_leaves_the_insurance_payload_alone(self) -> None:
+        def exploding_submit(game_id, payload, deadline=None):
+            raise RuntimeError("network down")
+
+        original = claim_runner.submit
+        claim_runner.submit = exploding_submit
+        try:
+            submitter = claim_runner.RoundSubmitter(
+                24, [1, 2], do_submit=True, elapsed=lambda: 30.0
+            )
+            submitter.best_stage = "insurance"
+            # Must not raise: the insurance payload is already live and valid.
+            claim_runner.submit_retrieval_fallback(submitter, ROOT / "cases" / "case_24")
+            self.assertEqual(submitter.best_stage, "insurance")
+        finally:
+            claim_runner.submit = original
+
+
+class WatcherLeaseTests(unittest.TestCase):
+    def test_a_live_lease_blocks_a_second_watcher(self) -> None:
+        import json
+        import os
+
+        lock = claim_runner.WATCHER_LOCK
+        previous = lock.read_text() if lock.exists() else None
+        lock.parent.mkdir(exist_ok=True)
+        lock.write_text(json.dumps({"pid": os.getpid(), "revision": "test", "started": "now"}))
+        try:
+            # Same pid is treated as our own lease and may be retaken; a
+            # different live pid must be refused.
+            lock.write_text(json.dumps({"pid": 1, "revision": "test", "started": "now"}))
+            with self.assertRaisesRegex(RuntimeError, "already running"):
+                claim_runner.acquire_watcher_lease()
+        finally:
+            if previous is None:
+                lock.unlink(missing_ok=True)
+            else:
+                lock.write_text(previous)
+
+    def test_a_stale_lease_is_taken_over(self) -> None:
+        import json
+
+        lock = claim_runner.WATCHER_LOCK
+        previous = lock.read_text() if lock.exists() else None
+        lock.parent.mkdir(exist_ok=True)
+        lock.write_text(json.dumps({"pid": 999_999, "revision": "gone", "started": "then"}))
+        try:
+            claim_runner.acquire_watcher_lease()
+            self.assertEqual(json.loads(lock.read_text())["pid"], __import__("os").getpid())
+        finally:
+            if previous is None:
+                lock.unlink(missing_ok=True)
+            else:
+                lock.write_text(previous)
 
 
 if __name__ == "__main__":

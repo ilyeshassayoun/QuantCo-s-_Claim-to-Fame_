@@ -35,3 +35,22 @@ Analyses are saved under `artifacts/`; exact live payloads use
 The production baseline charges 90% of the model's best gross fair-value
 estimate and accepts up to 100%. Keep these multipliers frozen unless a
 chronological holdout—not a single completed game—supports a change.
+
+## Synthetic regression suite
+
+Adversarial synthetic ZIPs cover partial coverage, betterment, bundled work,
+quantity semantics, generic support lines, duplicates, conflicting evidence,
+and malformed invoice numbering. They test reasoning and reliability only;
+their invented value ranges never enter real threshold or opponent-model
+training.
+
+```bash
+PYTHONPATH=. .venv/bin/python synthetic_benchmark.py build
+PYTHONPATH=. .venv/bin/python synthetic_benchmark.py list
+PYTHONPATH=. .venv/bin/python synthetic_benchmark.py run S001 S003
+PYTHONPATH=. .venv/bin/python synthetic_benchmark.py evaluate
+```
+
+The model runner checks the live schedule before every optional request and
+stops when the next round is less than three minutes away. Full design and
+isolation rules are in `synthetic_cases/README.md`.

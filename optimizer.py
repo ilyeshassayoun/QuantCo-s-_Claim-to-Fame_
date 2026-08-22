@@ -26,7 +26,6 @@ posterior rather than its centre.
 
 from __future__ import annotations
 
-import math
 import statistics as st
 from dataclasses import dataclass
 

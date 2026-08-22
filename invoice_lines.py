@@ -25,6 +25,53 @@ class InvoiceLine:
     unit: str
 
 
+BETTERMENT_RE = re.compile(
+    r"\b(?:premium|designer|upgrade(?:d)?|larger|newer|higher[- ]output|luxury|"
+    r"decorative|chosen for appearance|superior)\b",
+    re.IGNORECASE,
+)
+
+
+def has_betterment(description: str) -> bool:
+    """Whether a line explicitly contains an upgrade over like-for-like repair."""
+    return bool(BETTERMENT_RE.search(description or ""))
+
+
+def ordinary_baseline_text(description: str) -> str:
+    """Remove upgrade adjectives while retaining the damaged item's base scope.
+
+    This is deliberately lexical rather than monetary: it helps retrieval find
+    ordinary replacements, but never invents a discount or a covered amount.
+    """
+    text = BETTERMENT_RE.sub("ordinary", description or "")
+    return re.sub(r"\s+", " ", text).strip(" ,;-/")
+
+
+def decompose_scope(description: str) -> list[str]:
+    """Split a composite invoice description into auditable service components.
+
+    Invoice prose commonly bundles diagnosis, access, repair and reinstatement
+    into one flat-rate line. The pieces are exposed to retrieval and the model,
+    but pricing still happens once at line level, which prevents double billing.
+    """
+    text = re.sub(r"\s+", " ", description or "").strip()
+    if not text:
+        return []
+    pieces = re.split(
+        r"\s*(?:;|\+|\band\b|\bincluding\b|\bincl\.?\b|\bplus\b)\s*",
+        text,
+        flags=re.IGNORECASE,
+    )
+    cleaned: list[str] = []
+    for piece in pieces:
+        piece = piece.strip(" ,;-/")
+        if len(re.findall(r"[A-Za-z0-9]+", piece)) < 2:
+            continue
+        if piece.lower() not in {item.lower() for item in cleaned}:
+            cleaned.append(piece)
+    return cleaned if len(cleaned) > 1 else [text]
+
+
 def parse(case_dir: Path) -> dict[int, InvoiceLine]:
     out: dict[int, InvoiceLine] = {}
     for pdf in sorted(Path(case_dir).rglob("*.pdf")):

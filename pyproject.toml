@@ -15,7 +15,7 @@ dependencies = [
 
 [project.scripts]
 claim-runner = "claim_runner:main"
+synthetic-benchmark = "synthetic_benchmark:main"
 
 [tool.uv]
 package = false
-

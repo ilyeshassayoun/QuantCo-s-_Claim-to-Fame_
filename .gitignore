@@ -7,3 +7,4 @@ logs/
 artifacts/
 __pycache__/
 *.pyc
+synthetic_cases/results/
