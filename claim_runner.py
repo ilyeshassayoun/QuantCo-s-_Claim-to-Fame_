@@ -192,6 +192,26 @@ For covered/related lines: estimated_fair_gross is your best t estimate; conserv
 Calibration from completed rounds: high-value consumer-electronics replacement estimates were materially too high, while supported labor and modest repair/accessory items were closer. For electronics, use like-for-like mainstream street price and account for age/condition rather than new premium MSRP.
 For excluded or unrelated lines, both prices must be zero. Do not invent invoice lines. Be concise because this is a timed competition."""
 
+# Both prices are derived from the estimates rather than taken from the model.
+# Fractions come from replaying games 1-7 against the real field (see backtest.py):
+# 0.75/0.45 gave both the highest total and the best worst-case game, and the
+# limit optimum is interior - 0.30 scores worse than 0.45. The limit sits well
+# below the estimate because wrongful acceptance costs the whole amount while
+# wrongful rejection costs only the 0.5a penalty, and our estimates run high.
+CHARGE_FRACTION = 0.75
+LIMIT_FRACTION = 0.45
+
+
+def price_lines(analysis: "CaseAnalysis") -> None:
+    for line in analysis.lines:
+        if line.coverage == "excluded" or not line.related:
+            line.charge_price = 0.0
+            line.acceptance_limit = 0.0
+            continue
+        best = max(line.estimated_fair_gross, line.conservative_fair_gross)
+        line.charge_price = round(CHARGE_FRACTION * best, 2)
+        line.acceptance_limit = round(LIMIT_FRACTION * best, 2)
+
 
 def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     _, openai_key = credentials(require_openai=True)
@@ -211,6 +231,7 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
         store=False,
     )
     analysis = CaseAnalysis.model_validate_json(response.output_text)
+    price_lines(analysis)
     indices = [line.index for line in analysis.lines]
     if len(indices) != len(set(indices)):
         raise RuntimeError("Model returned duplicate line indices")
