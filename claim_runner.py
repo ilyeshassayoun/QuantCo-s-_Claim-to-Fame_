@@ -215,14 +215,15 @@ For excluded or unrelated lines, both prices must be zero. Do not invent invoice
 # Both prices are derived from the estimates rather than taken from the model.
 # Fractions come from replaying finished games against the real field (backtest.py).
 # Fractions come from replaying finished games against the real field (backtest.py).
-# The limit approximates t, and the estimate is our estimate of t, so 0.80 is a modest
-# discount for the asymmetry - wrongful acceptance costs the whole amount, wrongful
-# rejection only the 0.5a penalty. An earlier 0.40 came from exclusion-heavy rounds
-# and cost 6.5k in game 12, where every line was genuinely covered and a low limit
-# wrongly rejected the field's fair charges. Over games 1-12 this pair takes 97% of
-# the best total with a better worst case than the pairs above it.
+# The limit approximates t, and the estimate is our estimate of t. Successive rounds
+# have all pushed it upward: 0.40 came from exclusion-heavy games and cost 6.5k in
+# game 12, then 0.80 still lost game 13, where the best pair wanted 1.5. Both losses
+# came the same way - a limit under t wrongly rejects the field's fair charges and
+# pays the 0.5a penalty on each. Over games 1-14, 1.00 beats 0.80 on total and on
+# the count of losing rounds. The charge stays at 0.80: measured take is flat across
+# 0.6-0.9 (ratio.py), so there is nothing to gain by moving it.
 CHARGE_FRACTION = 0.80
-LIMIT_FRACTION = 0.80
+LIMIT_FRACTION = 1.00
 
 
 def price_lines(analysis: "CaseAnalysis") -> None:
