@@ -193,13 +193,15 @@ Calibration from completed rounds: high-value consumer-electronics replacement e
 For excluded or unrelated lines, both prices must be zero. Do not invent invoice lines. Be concise because this is a timed competition."""
 
 # Both prices are derived from the estimates rather than taken from the model.
-# Fractions come from replaying games 1-7 against the real field (see backtest.py):
-# 0.75/0.45 gave both the highest total and the best worst-case game, and the
-# limit optimum is interior - 0.30 scores worse than 0.45. The limit sits well
-# below the estimate because wrongful acceptance costs the whole amount while
-# wrongful rejection costs only the 0.5a penalty, and our estimates run high.
-CHARGE_FRACTION = 0.75
-LIMIT_FRACTION = 0.45
+# Fractions come from replaying finished games against the real field (backtest.py).
+# Games 1-9 as a whole peak at 0.80/0.40, but the recent games favour 0.60/0.40 and
+# 0.80 drops out of their top ten entirely: as opponents tighten their limits, a
+# charge above t is rejected more often and the fraud-zone upside shrinks. 0.60/0.40
+# wins the recent sample and is the only pair with a positive worst-case game over
+# the full sample. The limit sits far below the estimate because wrongful acceptance
+# costs the whole amount while wrongful rejection costs only the 0.5a penalty.
+CHARGE_FRACTION = 0.60
+LIMIT_FRACTION = 0.40
 
 
 def price_lines(analysis: "CaseAnalysis") -> None:
