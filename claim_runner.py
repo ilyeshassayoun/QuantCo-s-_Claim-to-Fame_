@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -29,7 +30,9 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parent
-CASES = ROOT / "cases"
+load_dotenv(ROOT / ".env")
+_cases_setting = os.getenv("CASES_DIR", "").strip()
+CASES = Path(_cases_setting).expanduser() if _cases_setting else ROOT / "cases"
 ARTIFACTS = ROOT / "artifacts"
 LOGS = ROOT / "logs"
 BASE_URL = "https://c2f.public.quantco.cloud"
@@ -49,6 +52,16 @@ class LineDecision(BaseModel):
 
     @model_validator(mode="after")
     def enforce_safe_values(self) -> "LineDecision":
+        # An upgraded replacement can still contain a covered like-for-like
+        # baseline. The model expressed exactly that in game 20 as
+        # excluded+related+EUR 1,300, but the old guard erased the baseline and
+        # caused EUR 24.8k of wrongful-rejection cost. Preserve a positive,
+        # related baseline as uncertain; only wholly unrelated or genuinely
+        # zero-value exclusions collapse to 0/0.
+        if self.related and self.coverage == "excluded" and max(
+            self.estimated_fair_gross, self.conservative_fair_gross
+        ) > 0:
+            self.coverage = "uncertain"
         if self.coverage == "excluded" or not self.related:
             self.charge_price = 0.0
             self.acceptance_limit = 0.0
@@ -165,11 +178,16 @@ def invoice_indices(case_dir: Path) -> list[int]:
     for path in sorted(case_dir.rglob("*.pdf")):
         try:
             with pymupdf.open(path) as document:
-                text = "\n".join(page.get_text("text") for page in document)
+                for page in document:
+                    # The generated invoices place POS values in the far-left
+                    # column below the table header. Quantities occupy a distinct
+                    # x-position, so coordinates avoid treating "25 m²" as line
+                    # 25 (which happened in game 17 with the old regex).
+                    for x0, y0, _x1, _y1, word, *_rest in page.get_text("words"):
+                        if 40 <= x0 <= 70 and 250 <= y0 <= 760 and re.fullmatch(r"\d{1,3}", word):
+                            found.add(int(word))
         except Exception as exc:
             logging.warning("Could not read line numbers from %s: %s", path, exc)
-            continue
-        found.update(int(match) for match in re.findall(r"^(\d{1,3})$", text, re.MULTILINE))
     return sorted(found)
 
 
@@ -183,22 +201,37 @@ def image_data_url(image: Image.Image) -> str:
 
 
 def visual_context(case_dir: Path, maximum: int = 4) -> list[str]:
+    """Return useful evidence images, prioritising photos over invoice renders.
+
+    Invoice text is already present in ``text_context``. Previously a multi-page
+    invoice could consume all four image slots before the damage photos were
+    reached, adding latency while hiding the most useful visual evidence.
+    """
     images: list[str] = []
-    for path in sorted(case_dir.rglob("*")):
-        if len(images) >= maximum or not path.is_file():
-            break
+    paths = [path for path in sorted(case_dir.rglob("*")) if path.is_file()]
+    raster_paths = [path for path in paths if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}]
+    for path in raster_paths:
+        if len(images) >= maximum:
+            return images
         try:
-            if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
-                with Image.open(path) as image:
-                    images.append(image_data_url(image))
-            elif path.suffix.lower() == ".pdf":
-                with pymupdf.open(path) as document:
-                    for page in document:
-                        pixmap = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
-                        with Image.open(io.BytesIO(pixmap.tobytes("png"))) as image:
-                            images.append(image_data_url(image))
-                        if len(images) >= maximum:
-                            break
+            with Image.open(path) as image:
+                images.append(image_data_url(image))
+        except Exception as exc:
+            logging.warning("Could not render %s: %s", path, exc)
+
+    # Render invoice pages only when the case has no separate visual evidence.
+    # One page is enough to recover layout cues without spending the image budget
+    # on content already supplied as extracted text.
+    if images:
+        return images
+    for path in (path for path in paths if path.suffix.lower() == ".pdf"):
+        try:
+            with pymupdf.open(path) as document:
+                if document.page_count:
+                    pixmap = document[0].get_pixmap(matrix=pymupdf.Matrix(1.25, 1.25), alpha=False)
+                    with Image.open(io.BytesIO(pixmap.tobytes("png"))) as image:
+                        images.append(image_data_url(image))
+                    return images
         except Exception as exc:
             logging.warning("Could not render %s: %s", path, exc)
     return images
@@ -206,22 +239,27 @@ def visual_context(case_dir: Path, maximum: int = 4) -> list[str]:
 
 INSTRUCTIONS = """You are an elite German/European property and motor insurance claims expert and repair-cost estimator.
 Analyze the policy, reported damage, invoice without prices, and evidence. Return exactly one decision per invoice line, preserving its printed line index/order.
-The hidden threshold t is the maximum reasonable GROSS TOTAL for the COMPLETE LINE (quantity times unit price including VAT), and is zero for excluded or unrelated work.
-Use realistic 2026 regional market pricing. Check coverage, causality, necessity, quantities, labor, materials, VAT, duplicates, upgrades, pre-existing damage, depreciation, and repair-vs-replace. Price an equivalent ordinary replacement, never a premium upgrade or an unsupported round-number retail guess. Use exact product/model evidence when present.
-For covered/related lines: estimated_fair_gross is your best t estimate; conservative_fair_gross is a defensible lower estimate; charge_price should usually be 75-88% of the conservative estimate. Set acceptance_limit cautiously, normally 90-100% of the best supported fair estimate and never add a generic safety premium. A slightly low fair charge still earns money, while an inflated charge usually earns zero; an excessively high acceptance limit admits opponents' fraud.
-Calibration from completed rounds: high-value consumer-electronics replacement estimates were materially too high, while supported labor and modest repair/accessory items were closer. For electronics, use like-for-like mainstream street price and account for age/condition rather than new premium MSRP.
+The hidden threshold t is the maximum reasonable GROSS TOTAL for the COMPLETE PRICED SCOPE OF THE LINE including VAT, and is zero for excluded or unrelated work.
+Use realistic 2026 regional market pricing. Check coverage, causality, necessity, quantities, labor, materials, VAT, duplicates, upgrades, pre-existing damage, depreciation, and repair-vs-replace. Before pricing a quantity-bearing line, classify its quantity semantics. Multiply quantity by a realistic gross unit rate for genuinely repeated homogeneous units or measurements such as hours, m2, metres, devices, or explicitly repeated tasks. An invoice may instead use an arbitrary "pcs" count on a single bundled service, recovery event, combined repair, delivery, or flat-rate scope; in that situation estimate the described bundle once and do NOT mechanically multiply the count. Resolve ambiguity from the singular/plural wording, narrative, physical evidence, neighbouring lines, and whether multiplication would double-count components. Never replace a clearly large measured quantity with a generic flat-rate guess. Price an equivalent ordinary replacement, never a premium upgrade or an unsupported round-number retail guess. Use exact product/model evidence when present.
+For covered/related lines, estimated_fair_gross is your best estimate of t and conservative_fair_gross is a defensible lower estimate. The program derives charge and acceptance limit deterministically, so set their schema fields to zero and spend your effort on accurate coverage and gross estimates.
+Calibration from completed rounds:
+- High-value consumer-electronics estimates were materially too high. Use like-for-like mainstream street price and account for age/condition rather than new premium MSRP. For an older portable computer with battery health below 80% or other end-of-life evidence, cap any repair at its depreciated pre-loss device value: use roughly EUR 5-15 for a simple diagnostic and EUR 120-170 for a combined ordinary screen/chassis repair unless exact model evidence supports more. Never let a commercially uneconomic repair estimate exceed the value of the aged device.
+- Large water-restoration quantities were materially too low. Useful gross priors, to be adjusted for the actual case and wording, are: damage assessment EUR 500-650 each; indoor leak detection EUR 450-600 each; measurement/restoration technician EUR 90-105 per hour; linoleum plus skirting removal and container transport EUR 20-26 per m2; floor preparation EUR 7-9 per m2; dust protection including labor EUR 16-20 per m2; disinfection EUR 7-9 per m2; special drying boreholes EUR 85-100 each; large-area structural drying EUR 19-23 per m2; cavity drying EUR 500-600 flat. These are category priors, not automatic entitlements.
+- For ordinary water-damaged interiors, useful gross priors are: multi-room condensation-dryer setup and rental EUR 600-750 flat; laminate removal EUR 24-28 per m2; ordinary laminate supply and installation including impact-sound insulation EUR 75-85 per m2; skirting replacement EUR 15-18 per linear metre; and wall preparation plus two-coat painting EUR 30-36 per m2. A simple moisture measurement is much cheaper than leak detection and should normally remain below EUR 100.
+- Generic disposal, material-surcharge, and crew-catering lines are often low-value or excluded; do not transfer the scale of the main repair to those fees. However, an ordinary labour, attendance, or sundries line that is necessary to perform covered principal work normally inherits that covered purpose. Estimate its reasonable market total rather than suppressing it merely because its wording is generic. Keep it zero only when it is unsupported, duplicated, administrative/catering, excessive, or tied solely to excluded work.
+When the narrative, invoice, policy, or photos conflict, resolve the conflict line by line and reduce confidence. Do not infer that a necessary measured item is unrelated merely because its quantity is large, and do not treat an invoice as proof of coverage.
+CRITICAL PARTIAL-BETTERMENT RULE: when a covered damaged item is replaced by a larger, newer, premium, higher-output, or otherwise upgraded item on the same invoice line, do NOT exclude the whole line. Mark it covered or uncertain and estimate only the ordinary like-for-like pre-loss replacement baseline; exclude only the incremental upgrade excess. Whole-line exclusion is reserved for an item with no covered baseline at all, such as a purely decorative optional accessory or work unrelated to the damaged item.
 For excluded or unrelated lines, both prices must be zero. Do not invent invoice lines. Be concise because this is a timed competition."""
 
 # Both prices are derived from the estimates rather than taken from the model.
-# Fractions come from replaying finished games against the real field (backtest.py).
 # Fractions come from replaying finished games against the real field (backtest.py).
 # The limit approximates t, and the estimate is our estimate of t. Successive rounds
 # have all pushed it upward: 0.40 came from exclusion-heavy games and cost 6.5k in
 # game 12, then 0.80 still lost game 13, where the best pair wanted 1.5. Both losses
 # came the same way - a limit under t wrongly rejects the field's fair charges and
 # pays the 0.5a penalty on each. Over games 1-14, 1.00 beats 0.80 on total and on
-# the count of losing rounds. The charge stays at 0.80: measured take is flat across
-# 0.6-0.9 (ratio.py), so there is nothing to gain by moving it.
+# the count of losing rounds. Including game 17, 0.90/1.00 remains the best tested
+# global pair; keep it frozen until a chronological holdout supports a change.
 CHARGE_FRACTION = 0.90
 LIMIT_FRACTION = 1.00
 
@@ -237,7 +275,15 @@ def price_lines(analysis: "CaseAnalysis") -> None:
         line.acceptance_limit = round(LIMIT_FRACTION * best, 2)
 
 
-def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
+def analyze_case(
+    game_id: int,
+    case_dir: Path,
+    *,
+    use_images: bool = True,
+    effort: str | None = None,
+    timeout: float = 50.0,
+    stage: str = "analysis",
+) -> CaseAnalysis:
     _, openai_key = credentials(require_openai=True)
     printed = invoice_indices(case_dir)
     prompt_text = text_context(case_dir)
@@ -250,7 +296,7 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     content: list[dict] = [{"type": "input_text", "text": prompt_text}]
     # A long invoice spends its budget on lines rather than pictures: on the 39-line
     # case the images pushed the call from 32s to 57s, past the 60s window.
-    images = [] if len(printed) > 25 else visual_context(case_dir)
+    images = [] if (not use_images or len(printed) > 25) else visual_context(case_dir)
     if not images and printed:
         logging.info("Skipping images: %d invoice lines", len(printed))
     content.extend({"type": "input_image", "image_url": url, "detail": "low"} for url in images)
@@ -259,14 +305,14 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     # Overhead before the call is roughly 4-7s (poll, key, decrypt, extract) and the
     # submit after it under a second, so 50s still lands inside the 60s window. A
     # timeout means no submission at all, which is far worse than a late one.
-    client = OpenAI(api_key=openai_key, timeout=50.0, max_retries=0)
+    client = OpenAI(api_key=openai_key, timeout=timeout, max_retries=0)
     model = os.getenv("OPENAI_MODEL", "gpt-5-mini")
     response = client.responses.create(
         model=model,
         instructions=INSTRUCTIONS,
         input=[{"role": "user", "content": content}],
         text={"format": {"type": "json_schema", "name": "case_analysis", "strict": True, "schema": CaseAnalysis.model_json_schema()}},
-        reasoning={"effort": os.getenv("OPENAI_EFFORT", "low")},
+        reasoning={"effort": effort or os.getenv("OPENAI_EFFORT", "low")},
         max_output_tokens=5000,
         store=False,
     )
@@ -279,15 +325,63 @@ def analyze_case(game_id: int, case_dir: Path) -> CaseAnalysis:
     if dropped:
         logging.warning("Model omitted invoice lines %s; they default to a zero charge", dropped)
     ARTIFACTS.mkdir(exist_ok=True)
-    (ARTIFACTS / f"game_{game_id:02d}_analysis.json").write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
+    suffix = "" if stage == "analysis" else f"_{stage}"
+    (ARTIFACTS / f"game_{game_id:02d}_analysis{suffix}.json").write_text(
+        analysis.model_dump_json(indent=2), encoding="utf-8"
+    )
     return analysis
 
 
-def payload_for(analysis: CaseAnalysis) -> list[dict]:
-    return [
-        {"index": line.index, "charge_price": line.charge_price, "acceptance_limit": line.acceptance_limit}
-        for line in sorted(analysis.lines, key=lambda item: item.index)
-    ]
+def payload_for(analysis: CaseAnalysis, printed: list[int] | None = None) -> list[dict]:
+    """One entry per line, filling anything the model dropped with zeros.
+
+    A missing index is submitted as 0/0 rather than left out. Both are scored the
+    same by the API, but sending it keeps the payload complete and auditable, and
+    a dropped line must never be a reason to withhold the whole submission.
+    """
+    priced = {line.index: line for line in analysis.lines}
+    if printed:
+        for index in printed:
+            if index not in priced:
+                logging.warning("Line %d missing from analysis; submitting it as zero", index)
+        invented = sorted(set(priced) - set(printed))
+        if invented:
+            logging.warning("Dropping model-invented line indices %s", invented)
+        indices = printed
+    else:
+        indices = sorted(priced)
+    payload = []
+    for index in indices:
+        line = priced.get(index)
+        payload.append({
+            "index": index,
+            "charge_price": line.charge_price if line else 0.0,
+            "acceptance_limit": line.acceptance_limit if line else 0.0,
+        })
+    return payload
+
+
+def validate_payload(payload: list[dict], printed: list[int]) -> None:
+    """Refuse anything the scorer would treat as malformed or incomplete.
+
+    An omitted line silently defaults to a zero charge and a zero limit, which
+    forfeits its income and wrongly rejects every fair charge on it, so a payload
+    that does not cover exactly the printed line numbers is not worth sending.
+    """
+    if not payload:
+        raise RuntimeError("Refusing to submit an empty payload")
+    indices = [item["index"] for item in payload]
+    if len(indices) != len(set(indices)):
+        raise RuntimeError(f"Duplicate indices in payload: {indices}")
+    for item in payload:
+        for field in ("charge_price", "acceptance_limit"):
+            value = item[field]
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise RuntimeError(f"Bad {field} on line {item['index']}: {value!r}")
+    if printed and set(indices) != set(printed):
+        missing = sorted(set(printed) - set(indices))
+        invented = sorted(set(indices) - set(printed))
+        raise RuntimeError(f"Payload index mismatch after normalization: missing {missing}, invented {invented}")
 
 
 def submit(game_id: int, payload: list[dict]) -> list[dict]:
@@ -298,17 +392,90 @@ def submit(game_id: int, payload: list[dict]) -> list[dict]:
     return result
 
 
-def run_game(game_id: int, do_submit: bool) -> None:
-    started = time.monotonic()
+def save_submission_artifact(game_id: int, stage: str, payload: list[dict], elapsed: float) -> None:
+    """Preserve the exact live payload separately from repeatable analyses."""
+    ARTIFACTS.mkdir(exist_ok=True)
+    record = {
+        "game_id": game_id,
+        "stage": stage,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "elapsed_seconds": round(elapsed, 3),
+        "model": os.getenv("OPENAI_MODEL", "gpt-5-mini"),
+        "charge_fraction": CHARGE_FRACTION,
+        "limit_fraction": LIMIT_FRACTION,
+        "payload": payload,
+    }
+    (ARTIFACTS / f"game_{game_id:02d}_submitted_{stage}.json").write_text(
+        json.dumps(record, indent=2), encoding="utf-8"
+    )
+
+
+# The window is 60s from the game's start. Stage one is text-only so it lands
+# early; stage two adds images and deeper reasoning and overwrites only if it
+# finishes in time. A failed refinement must never erase a good preliminary.
+WINDOW_SECONDS = 60.0
+PRELIM_CAP = 50.0
+REFINE_MIN_REMAINING = 26.0
+SUBMIT_RESERVE = 6.0
+ENABLE_REFINEMENT = os.getenv("ENABLE_REFINEMENT", "false").lower() in {"1", "true", "yes"}
+
+
+def run_game(game_id: int, do_submit: bool, started: float | None = None) -> None:
+    started = time.monotonic() if started is None else started
+    elapsed = lambda: time.monotonic() - started
+
     case_dir = extract_case(game_id, get_key(game_id))
-    analysis = analyze_case(game_id, case_dir)
-    payload = payload_for(analysis)
-    print(json.dumps(payload, indent=2))
+    printed = invoice_indices(case_dir)
+
+    # The preliminary gets nearly the whole window. A 29-line invoice needs ~38s
+    # even text-only, and a preliminary that times out means no submission at all,
+    # which is far worse than never refining.
+    budget = min(PRELIM_CAP, WINDOW_SECONDS - elapsed() - SUBMIT_RESERVE)
+    if budget <= 1:
+        raise RuntimeError(f"Only {budget:.1f}s of model budget remains; cannot make a safe submission")
+    # Small cases have ample headroom and benefit from the now photo-first image
+    # selection. Larger cases keep the proven fast text-only path.
+    preliminary = analyze_case(
+        game_id, case_dir, use_images=len(printed) <= 10, effort="low",
+        timeout=budget, stage="prelim",
+    )
+    payload = payload_for(preliminary, printed)
+    validate_payload(payload, printed)
     if do_submit:
-        result = submit(game_id, payload)
-        logging.info("SUBMITTED game %d: %d lines in %.1fs", game_id, len(result), time.monotonic() - started)
+        submit(game_id, payload)
+        save_submission_artifact(game_id, "prelim", payload, elapsed())
+        logging.info("PRELIMINARY game %d: %d lines at %.1fs", game_id, len(payload), elapsed())
     else:
-        logging.warning("DRY RUN: game %d was not submitted (add --submit)", game_id)
+        print(json.dumps(payload, indent=2))
+        logging.warning("DRY RUN: preliminary for game %d not submitted", game_id)
+
+    if not ENABLE_REFINEMENT:
+        logging.info("Refinement disabled pending evidence of out-of-sample benefit")
+        return
+
+    remaining = WINDOW_SECONDS - elapsed()
+    if remaining < REFINE_MIN_REMAINING:
+        logging.info("Skipping refinement: only %.1fs left", remaining)
+        return
+    try:
+        refined = analyze_case(
+            game_id, case_dir, use_images=True, effort="low",
+            timeout=remaining - SUBMIT_RESERVE, stage="refined",
+        )
+        better = payload_for(refined, printed)
+        validate_payload(better, printed)
+        if WINDOW_SECONDS - elapsed() < SUBMIT_RESERVE / 2:
+            logging.warning("Refinement finished too late (%.1fs); keeping preliminary", elapsed())
+            return
+        if do_submit:
+            submit(game_id, better)
+            save_submission_artifact(game_id, "refined", better, elapsed())
+            logging.info("REFINED game %d: %d lines at %.1fs", game_id, len(better), elapsed())
+        else:
+            print(json.dumps(better, indent=2))
+            logging.warning("DRY RUN: refinement for game %d not submitted", game_id)
+    except Exception:
+        logging.exception("Refinement failed for game %d; preliminary stands", game_id)
 
 
 def parse_start(value: str) -> datetime:
@@ -341,8 +508,11 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
         for game in eligible:
             game_id = int(game["id"])
             processed.add(game_id)
+            # Measure the window from the game's own start, not from now: the
+            # poll loop can already have burned a couple of seconds.
+            age = (datetime.now(timezone.utc) - parse_start(game["start_time"])).total_seconds()
             try:
-                run_game(game_id, do_submit)
+                run_game(game_id, do_submit, started=time.monotonic() - age)
             except Exception:
                 logging.exception("Game %s failed; will retry", game["id"])
                 if (datetime.now(timezone.utc) - parse_start(game["start_time"])).total_seconds() < 40:

@@ -65,27 +65,40 @@ def reconstruct(names, rows):
     return charge, limit, t_lo, t_hi
 
 
-def payoff(lines, charge, limit, thresholds, opponents, cap_multiple=4.0):
-    """Net for us across every matchup, per the GAME_DESCRIPTION payoff table."""
+def payoff(lines, charge, limit, thresholds, opponents):
+    """Net for us across every matchup, per the official payoff table.
+
+    An accepted charge is paid in full even when it exceeds the hidden fair-value
+    threshold.  Earlier versions incorrectly capped accepted fraud at ``4 * t``;
+    that understates the issuer upside and fails to reproduce official scores
+    (most visibly game 22).
+    """
     gets = pays = 0.0
     for idx, (a, b) in lines.items():
         t = thresholds[idx]
-        cap = cap_multiple * t if t > 0 else float("inf")
         for opp in opponents:
             # us as handyman
             if a > 0:
                 if a <= t:
                     gets += a
                 elif a <= limit.get((opp, idx), 0.0):
-                    gets += min(a, cap)
+                    gets += a
             # us as insurance
             aj = charge.get((opp, idx), 0.0)
             if aj > 0:
                 if aj <= t:
                     pays += aj if aj <= b else 1.5 * aj
                 elif aj <= b:
-                    pays += min(aj, cap)
+                    pays += aj
     return gets - pays
+
+
+def payoff_by_line(lines, charge, limit, thresholds, opponents):
+    """Return the independently additive payoff contribution of every line."""
+    return {
+        idx: payoff({idx: pair}, charge, limit, thresholds, opponents)
+        for idx, pair in lines.items()
+    }
 
 
 def main() -> None:
@@ -105,10 +118,22 @@ def main() -> None:
         print(f"  line {i}: t ~ {thresholds[i]:>9.2f}   bracket ({t_lo[i]:.0f}, {hi})")
 
     actual = {i: (charge.get((US, i), 0.0), limit.get((US, i), 0.0)) for i in indices}
-    print(f"\nOur actual submission scores {payoff(actual, charge, limit, thresholds, opponents):+.2f}")
-    print("(leaderboard reported +11773.81 — closeness validates the model)\n")
+    components = payoff_by_line(actual, charge, limit, thresholds, opponents)
+    print(f"\nOur reconstructed submission scores {sum(components.values()):+.2f}")
+    print(f"{'line':>6}{'charge':>12}{'limit':>12}{'net':>14}")
+    for idx in indices:
+        own_charge, own_limit = actual[idx]
+        print(f"{idx:>6}{own_charge:>12.2f}{own_limit:>12.2f}{components[idx]:>+14.2f}")
+    print()
 
-    analysis = json.loads((ARTIFACTS / f"game_{game_id:02d}_analysis.json").read_text())
+    analysis_paths = [
+        ARTIFACTS / f"game_{game_id:02d}_analysis.json",
+        ARTIFACTS / f"game_{game_id:02d}_analysis_prelim.json",
+    ]
+    analysis_path = next((path for path in analysis_paths if path.exists()), None)
+    if analysis_path is None:
+        raise FileNotFoundError(f"No saved analysis found for game {game_id}")
+    analysis = json.loads(analysis_path.read_text())
     est = {l["index"]: max(l["estimated_fair_gross"], l["conservative_fair_gross"]) for l in analysis["lines"]}
     covered = {l["index"]: l["coverage"] != "excluded" and l["related"] for l in analysis["lines"]}
 

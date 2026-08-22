@@ -8,6 +8,7 @@ scores each candidate fraction pair on every game we have ground truth for.
 from __future__ import annotations
 
 import json
+import statistics as st
 import sys
 from pathlib import Path
 
@@ -79,25 +80,18 @@ def main() -> None:
         best = max(scores.items(), key=lambda kv: kv[1])
         print(f"  game {game_id}: {len(indices)} lines, best {best[0]} -> {best[1]:+.0f}")
 
-    # Raw total lets one high-magnitude round dominate, so rank on the share of
-    # each game's own best that a pair captures - every game then counts equally.
-    best_per_game = {g: max(s.values()) for g, s in per_game.items()}
-
-    def share(cf: float, lf: float) -> float:
-        vals = []
-        for g, s in per_game.items():
-            top = best_per_game[g]
-            vals.append(s[(cf, lf)] / top if top > 0 else 0.0)
-        return sum(vals) / len(vals) if vals else 0.0
-
     rows = []
     for (cf, lf), total in totals.items():
         scores = [s[(cf, lf)] for s in per_game.values()]
-        rows.append((share(cf, lf), cf, lf, total, min(scores), sum(v < 0 for v in scores)))
-    rows.sort(key=lambda r: r[3], reverse=True)
-    print(f"\n{'chg':>6}{'lim':>6}{'%of best':>10}{'total':>12}{'worst':>10}{'neg games':>11}")
-    for sh, cf, lf, total, worst, negatives in rows[:12]:
-        print(f"{cf:>6.2f}{lf:>6.2f}{sh * 100:>9.0f}%{total:>12.0f}{worst:>10.0f}{negatives:>11d}")
+        robust = total - max(scores) if scores else 0.0
+        median = st.median(scores) if scores else 0.0
+        rows.append((cf, lf, total, robust, median, min(scores), sum(v < 0 for v in scores)))
+    # The leaderboard objective is raw cumulative points. Robust total and median
+    # are shown beside it so a single jackpot round cannot hide fragility.
+    rows.sort(key=lambda r: r[2], reverse=True)
+    print(f"\n{'chg':>6}{'lim':>6}{'total':>12}{'ex best':>12}{'median':>10}{'worst':>10}{'neg':>6}")
+    for cf, lf, total, robust, median, worst, negatives in rows[:12]:
+        print(f"{cf:>6.2f}{lf:>6.2f}{total:>12.0f}{robust:>12.0f}{median:>10.0f}{worst:>10.0f}{negatives:>6d}")
 
 
 if __name__ == "__main__":
