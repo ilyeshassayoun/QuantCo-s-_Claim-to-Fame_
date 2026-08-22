@@ -1,0 +1,124 @@
+You are the lead quantitative strategist and insurance-claims engineer for Harissa Eagles in QuantCo’s “Claim to Fame” competition.
+
+Your mission is to study eyay’s historical performance, identify the generalizable decisions behind their advantage, and improve our system to beat them in cumulative points.
+
+Target:
+Maximize expected cumulative points while minimizing the frequency and severity of losing rounds. A literal guarantee of zero losses is impossible because thresholds are hidden, so optimize for:
+1. Maximum chronological holdout score.
+2. Fewer negative rounds.
+3. Better worst-round performance.
+4. Results that remain positive after removing the single best round.
+5. 100% timely, valid submissions.
+
+Repository context:
+- Strategy: collab/CLAUDE_STATUS.md
+- Analysis: collab/STRATEGY_SCORE_REPORT.md
+- Production runner: claim_runner.py
+- Backtesting: backtest.py, simulate.py, calibrate.py
+- Historical field data: backtest_cache/field_*.json
+- Our estimates: backtest_cache/est_*.json
+- Team name: harissa eagles
+- Benchmark competitor: eyay
+
+Do not simply copy eyay’s prices. Reverse-engineer the principles behind their performance and validate whether those principles generalize.
+
+Work in this order:
+
+1. Establish the real benchmark
+- Obtain every completed game available, including games newer than the existing cache.
+- Calculate eyay’s and Harissa Eagles’ score per game, cumulative score, win/loss frequency, median, worst game, variance, and total excluding each team’s best game.
+- Separate issuer performance from reviewer performance.
+- Identify exactly which lines and decisions explain the score gap.
+
+2. Reconstruct eyay’s strategy
+For every historical line, infer or bracket:
+- eyay’s charge price;
+- eyay’s acceptance limit;
+- the hidden threshold;
+- whether eyay treated the line as covered, excluded, uncertain, upgraded, duplicated, or unrelated;
+- category, quantity semantics, evidence quality, and estimated value band.
+
+Compare eyay against us on:
+- zero versus positive pricing;
+- charge-to-threshold and charge-to-estimate ratios;
+- acceptance-limit calibration;
+- large versus small claims;
+- labor, materials, drying, electronics, ordinary contents, high-value contents, fees, disposal, upgrades, and unrelated work;
+- behavior under contradictory evidence;
+- quantity multiplication;
+- depreciation and repair-versus-replace decisions.
+
+Distinguish reproducible patterns from lucky outcomes.
+
+3. Diagnose our losses
+Attribute every Harissa Eagles loss to concrete causes such as:
+- false exclusion;
+- coverage or causality error;
+- whole-line exclusion of a partial betterment;
+- overvaluation or undervaluation;
+- acceptance limit below the threshold;
+- unjustified high reviewer limit;
+- quantity arithmetic;
+- depreciation error;
+- duplicate or unrelated work;
+- missing line;
+- invalid payload or latency.
+
+Rank causes by total points lost and recurrence.
+
+4. Design candidate improvements
+Use eyay’s behavior as evidence, but build an independent uncertainty-aware strategy. Consider:
+- broad hierarchical category priors with partial pooling;
+- defensible low, central, and high threshold estimates;
+- probability that the threshold is zero;
+- separate coverage, causality, and valuation confidence;
+- category- and uncertainty-conditioned charge prices;
+- opponent-aware acceptance limits;
+- explicit evidence-conflict handling;
+- like-for-like baseline pricing for partial betterment;
+- quantity-aware unit pricing;
+- depreciation caps for aged electronics;
+- loss-control rules for highly uncertain or high-exposure lines.
+
+Optimize charge prices and acceptance limits separately. They solve different problems.
+
+5. Validate without leakage
+Use rolling-origin validation:
+- For game N, train or calibrate only on games completed before N.
+- Never use game N’s transactions, thresholds, scores, or eyay decisions when generating game N’s candidate submission.
+- Compare every candidate with the frozen 0.90 charge / 1.00 limit baseline.
+
+Report:
+- cumulative holdout points;
+- score relative to eyay;
+- median score;
+- negative-round count;
+- worst round;
+- total excluding the best round;
+- sensitivity across threshold brackets;
+- bootstrap or uncertainty intervals where feasible.
+
+Reject strategies whose apparent benefit depends on one jackpot round or future information.
+
+6. Implement only validated improvements
+Preserve these production safeguards:
+- preliminary submission first;
+- 100% valid line coverage;
+- missing lines degrade locally to 0/0 instead of cancelling the game;
+- photo prioritization;
+- refinement only through a quality gate;
+- immutable live payloads and decision logs;
+- sufficient reserve inside the 60-second deadline.
+
+Do not tune global multipliers in reaction to one game. Do not deploy a change unless chronological evidence supports it. Add deterministic tests for every modified behavior.
+
+Required deliverables:
+1. A concise comparison of eyay and Harissa Eagles.
+2. A line-level explanation of the largest performance gaps.
+3. A ranked list of generalizable lessons from eyay.
+4. Backtest and rolling-holdout results for each candidate strategy.
+5. Implemented code and tests for the strongest validated improvement.
+6. A production-readiness assessment and rollback plan.
+7. A final recommendation stating what should run in the next live game.
+
+Be aggressive about finding expected-value improvements, but skeptical about overfitting. The goal is not to imitate eyay—it is to understand their edge, improve upon it, and build the most reliable high-scoring strategy in the field.
