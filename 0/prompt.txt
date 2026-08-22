@@ -148,3 +148,7 @@ are you ready
 <status>completed</status>
 <summary>Background command "Verify game 35 with the new insurance" completed (exit code 0)</summary>
 </task-notification>
+
+---
+
+I see you did better last round what changed
