@@ -222,7 +222,7 @@ For excluded or unrelated lines, both prices must be zero. Do not invent invoice
 # pays the 0.5a penalty on each. Over games 1-14, 1.00 beats 0.80 on total and on
 # the count of losing rounds. The charge stays at 0.80: measured take is flat across
 # 0.6-0.9 (ratio.py), so there is nothing to gain by moving it.
-CHARGE_FRACTION = 0.80
+CHARGE_FRACTION = 0.90
 LIMIT_FRACTION = 1.00
 
 
