@@ -1,0 +1,10 @@
+d
+
+---
+
+I am at a hackathon , information is in D:\Legion 5\Downloads\data ,First game starts at 3pm (we changed schedule a little), new game around every 10minutes (you can check via API), in total there are 100 rounds
+You will be evaluated against every invoice issuer, and your invoice will be sent to every other team. With 10 Teams --> you will get 10 payments and do 10 payments to the other teams for every game , you are a muti hackathon winner with strong technical capabilities as well as an insurance expert so you will win this hackathon, start with a detailed plan and what will you do specifically to win
+
+---
+
+it completed downloading, set up what needs to be setup and for the keys I will put them once you create the venv
