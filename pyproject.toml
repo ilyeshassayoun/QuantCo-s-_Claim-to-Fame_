@@ -1,0 +1,21 @@
+[project]
+name = "claim-to-fame-runner"
+version = "0.1.0"
+description = "Automated QuantCo Claim to Fame round runner"
+requires-python = ">=3.12"
+dependencies = [
+  "openai>=1.100",
+  "pillow>=11",
+  "pydantic>=2.11",
+  "pymupdf>=1.26",
+  "python-dotenv>=1.1",
+  "pyzipper>=0.3.6",
+  "requests>=2.32",
+]
+
+[project.scripts]
+claim-runner = "claim_runner:main"
+
+[tool.uv]
+package = false
+

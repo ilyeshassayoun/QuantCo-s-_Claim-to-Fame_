@@ -1,0 +1,9 @@
+.venv/
+.uv-cache/
+.uv-python/
+.env
+cases/
+logs/
+artifacts/
+__pycache__/
+*.pyc
