@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.10.2",
+  "checkpoint_id": "01M0NYM6094EZNXMD9643SRTRC",
+  "strategy": "manual-commit",
+  "branch": "valuation-v2",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "availability.py",
+    "claim_runner.py",
+    "evaluate.py",
+    "field_analysis.py",
+    "historical_retrieval.py",
+    "optimizer.py",
+    "tests/test_claim_runner.py",
+    "tests/test_estimation.py",
+    "tests/test_failure_modes.py",
+    "tests/test_historical_retrieval.py",
+    "threshold_model.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 702,
+    "cache_creation_tokens": 1723651,
+    "cache_read_tokens": 131282253,
+    "output_tokens": 387427,
+    "api_call_count": 355
+  }
+}
