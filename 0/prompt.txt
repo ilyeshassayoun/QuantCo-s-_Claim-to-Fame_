@@ -1,0 +1,570 @@
+CRITICAL: READ-ONLY STRATEGY RESEARCH.
+
+Another agent (Codex) is simultaneously working on safe calibration experiments in this repository.
+
+DO NOT modify the repository.
+
+Specifically:
+- DO NOT edit files
+- DO NOT create files
+- DO NOT delete files
+- DO NOT git add
+- DO NOT commit
+- DO NOT push
+- DO NOT stash
+- DO NOT checkout/switch branches
+- DO NOT reset
+- DO NOT apply patches
+- DO NOT install/change dependencies
+
+You may inspect the repository and run READ-ONLY commands/scripts.
+
+We are competing in QuantCo Claim-to-Fame and are now around game 55.
+Recent performance is poor, and we need evidence about WHY before changing production again.
+
+First inspect:
+1. current branch
+2. latest commits
+3. git status
+4. repository structure
+5. ledger/
+6. case/artifact directories
+7. claim_runner.py
+8. live_pricing.py
+9. historical_retrieval.py
+10. optimizer.py
+11. threshold_model.py
+12. evaluate.py
+13. field_analysis.py
+14. calibration_eval.py
+15. safe_calibration_eval.py if it exists
+
+Confirm that you will remain READ-ONLY.
+
+==================================================
+PRIMARY QUESTION
+==================================================
+
+Why are we losing recent games, especially games 31-55?
+
+Do a forensic analysis rather than immediately proposing another algorithm.
+
+I want to know which components of our pipeline are actually responsible.
+
+Investigate these possible causes independently:
+
+A. COVERAGE / FALSE EXCLUSIONS
+- plausible covered lines incorrectly assigned zero
+- especially expensive lines
+- inconsistent exclusions compared with nearby/similar invoice lines
+- quantify their potential impact
+
+B. VALUATION ERROR
+- estimated fair value too low
+- estimated fair value too high
+- systematic category biases
+- quantity/unit interpretation mistakes
+- premium/betterment mistakes
+- incorrect use of historical comparables
+
+C. CATASTROPHIC HIGH-VALUE ERRORS
+Focus especially on expensive lines.
+
+Find cases where a single bad estimate dominates the game's loss.
+
+Separate:
+- high-value underestimates
+- high-value overestimates
+- false-zero high-value exclusions
+- excessive acceptance limits
+
+D. PRICING / OPTIMIZER ERROR
+Determine whether our estimates may have been reasonable but were converted into bad:
+- charge_price
+- acceptance_limit
+
+Audit live_pricing / posterior optimization separately from valuation.
+
+Compare where possible against the simpler historical policy:
+
+CHARGE_FRACTION = 0.90
+LIMIT_FRACTION = 1.00
+
+Question:
+Would fixed 0.90 / 1.00 have beaten the actual pricing decisions given the SAME valuation estimates?
+
+This distinction is extremely important:
+do not blame valuation for a pricing-policy failure and do not blame pricing for a bad valuation.
+
+E. FALLBACK / OPERATIONAL FAILURE
+Identify:
+- model timeouts
+- incomplete responses
+- extraction failures
+- API failures
+- insurance fallback usage
+- retrieval fallback usage
+- missing/late submissions
+- stronger payloads failing to replace weaker payloads
+
+Estimate how much recent performance was lost because of operational failures rather than economics.
+
+F. REGIME CHANGE
+Compare:
+- games 1-17
+- games 18-30
+- games 31-40
+- games 41-50
+- games 51-55
+
+Determine whether the distribution appears to have changed.
+
+Check:
+- category mix
+- invoice size
+- high-value frequency
+- threshold behavior
+- estimate/threshold ratios
+- censoring patterns
+- coverage patterns
+
+Do NOT assume early-game behavior still applies.
+
+==================================================
+PER-GAME FORENSICS
+==================================================
+
+For every game from 31 through 55 for which sufficient artifacts exist, reconstruct as much as possible:
+
+- game
+- final submitted generation/stage
+- number of invoice lines
+- estimated values
+- charge prices
+- acceptance limits
+- reconstructed threshold intervals
+- conditional-conservative payoff
+- major positive contributors
+- major negative contributors
+- false exclusions
+- major underestimates
+- major overestimates
+- high-value failures
+- operational failures
+
+Identify the worst lines by estimated economic impact.
+
+==================================================
+TOP FAILURE TABLE
+==================================================
+
+Produce the TOP 20 most damaging line-level failures from games 31-55.
+
+For each include:
+
+game
+line index
+description
+category
+coverage decision
+estimated fair gross
+conservative fair gross
+charge
+acceptance limit
+threshold interval if identifiable
+estimated economic damage
+failure type
+
+Classify failure_type as one of:
+
+FALSE_EXCLUSION
+UNDERESTIMATE
+OVERESTIMATE
+LIMIT_TOO_HIGH
+LIMIT_TOO_LOW
+CHARGE_TOO_LOW
+CHARGE_TOO_HIGH
+FALLBACK_FAILURE
+SUBMISSION_FAILURE
+OTHER
+
+==================================================
+COUNTERFACTUALS
+==================================================
+
+Where the available data permits, evaluate these counterfactuals on recent games:
+
+1. actual production decision
+2. same valuation + fixed charge=0.90*estimate / limit=1.00*conservative
+3. RAW valuation strategy
+4. retrieval-only fallback
+5. actual valuation but without high-exposure/posterior adjustments
+
+Do not invent missing information.
+
+Clearly label anything that cannot be reconstructed.
+
+==================================================
+AGGREGATE RESULTS
+==================================================
+
+Report separately for:
+
+31-55
+41-55
+46-55
+51-55
+
+For each window report, where possible:
+
+- cumulative payoff
+- median payoff
+- worst game
+- negative games
+- payoff excluding best game
+- payoff excluding worst game
+- largest single-line loss
+- false-exclusion loss estimate
+- valuation-error loss estimate
+- pricing-policy loss estimate
+- operational-failure loss estimate
+
+==================================================
+FINAL DIAGNOSIS
+==================================================
+
+Rank these root causes from most important to least important:
+
+1. false exclusions
+2. general valuation error
+3. catastrophic high-value overestimation
+4. catastrophic high-value underestimation
+5. charge optimization
+6. acceptance-limit optimization
+7. retrieval/fallback quality
+8. API/runtime/submission reliability
+9. regime change
+10. other
+
+For each root cause provide concrete evidence from recent games.
+
+Then answer these questions explicitly:
+
+1. What is the #1 reason we are losing?
+2. What is the #2 reason?
+3. Is live_pricing helping or hurting?
+4. Is fixed 0.90/1.00 safer than the current optimizer?
+5. Is calibration likely to solve the main problem, or is calibration secondary?
+6. Are high-value lines responsible for a disproportionate share of losses?
+7. Are false exclusions still materially hurting us?
+8. Are recent games behaving differently from early games?
+9. What ONE subsystem should we improve first?
+10. What should we absolutely NOT change yet?
+
+==================================================
+RECOMMENDATIONS
+==================================================
+
+Give me a ranked research roadmap, but DO NOT implement it.
+
+Separate recommendations into:
+
+P0 — immediately investigate
+P1 — likely high-value improvement
+P2 — promising experiment
+P3 — speculative
+
+For every recommendation provide:
+
+- hypothesis
+- evidence
+- expected upside
+- tail risk
+- offline experiment needed
+- deployment criterion
+
+Do NOT recommend production deployment merely because something improves full-history average payoff.
+
+Recent chronological holdouts matter most.
+
+A strategy that makes +100k because of one lucky game but performs badly otherwise is NOT robust.
+
+Prefer:
+- strong recent performance
+- good payoff excluding best game
+- controlled worst-game loss
+- fewer catastrophic lines
+- stable median performance
+
+over headline cumulative payoff.
+
+Again:
+
+READ ONLY.
+DO NOT CHANGE PRODUCTION.
+DO NOT COMMIT ANYTHING.
+
+Return the complete forensic report directly in the Claude conversation.
+
+---
+
+We are now working with Claude only.
+
+Your forensic report established:
+
+1. The dominant failure is missed submissions / dead watcher.
+2. The next concrete bug is discarded coverage rescues, especially game 47.
+3. 0.90 charge / 1.00 limit is already effectively optimal.
+4. live_pricing is mostly inert.
+5. calibration is secondary and should not be deployed.
+6. high-value tail errors are the main economic issue after reliability.
+
+I want you to move from diagnosis to an implementation plan, but DO NOT modify files yet.
+
+First, design the smallest safe production patch for P0 only.
+
+P0-A — watcher reliability
+Investigate claim_runner.py and determine the exact plausible ways watch() can die silently.
+
+Design:
+- liveness heartbeat
+- stale lock recovery based on actual PID liveness
+- safe restart behavior
+- protection against duplicate watchers
+- robust retry behavior for DNS/API/key-fetch failures
+- guarantee that one transient exception cannot terminate the watch loop
+- guarantee that every reachable game gets at least a fallback submission
+
+Do NOT redesign pricing.
+
+P0-B — coverage rescue gate
+Investigate the game 47 failure where:
+- preliminary excluded the line
+- coverage review correctly returned related=true
+- estimate≈765
+- true threshold ≥838
+- confidence=0.50
+- REVIEW_RESCUE_CONFIDENCE=0.60 blocked publication
+
+Design an offline-tested rule that avoids discarding plausible positive rescues without opening large fraud exposure.
+
+Candidate ideas to evaluate:
+- lower confidence threshold
+- confidence bands
+- publish conservative_fair_gross for medium-confidence rescues
+- only rescue when deterministic exclusion-consistency evidence is strong
+- separate limit from charge for uncertain rescues
+
+Backtest every saved coverage-review artifact where settled data exists.
+
+For each gate variant report:
+- cumulative payoff
+- worst game
+- accepted-fraud cost
+- wrongful-rejection cost
+- number of rescues
+- payoff excluding best rescue
+
+P0-C — deployment order
+Return:
+1. exact files/functions that would need changes
+2. smallest possible patch
+3. tests required
+4. rollback plan
+5. whether the watcher fix and rescue-gate fix should be separate commits
+6. which one should be deployed first
+
+Do not touch:
+- CHARGE_FRACTION
+- LIMIT_FRACTION
+- calibration
+- live_pricing economics
+- retrieval economics
+
+Do not modify files yet.
+Return the implementation plan first.
+
+---
+
+AUTHORIZE P0-A ONLY.
+
+Implement the watcher-reliability patch and tests now.
+
+DO NOT implement P0-B yet.
+DO NOT change pricing, calibration, live_pricing, retrieval economics, charge fractions, or limit fractions.
+DO NOT stop/restart/kill the currently running watcher.
+DO NOT make any live/test submission.
+DO NOT install or load the launchd agent yet.
+
+Important corrections to your proposed P0-A design:
+
+1. OUTER EXCEPTION GUARD
+Use `except Exception`, not a blanket `except BaseException`.
+
+KeyboardInterrupt and SystemExit must continue to terminate intentionally.
+We do not want to accidentally swallow process-control exceptions.
+
+The goal is to prevent ordinary runtime/data/network exceptions from escaping
+the outer watcher loop.
+
+2. HEARTBEAT WRITES MUST BE ATOMIC
+Do NOT repeatedly overwrite logs/watcher.lock in place.
+
+A process crash in the middle of a JSON write could leave a malformed lock and
+make a second watcher believe there is no valid owner.
+
+Write heartbeat/lease state to a temporary file in the same directory and use
+atomic `os.replace()`.
+
+Preserve:
+- pid
+- revision
+- started
+- heartbeat
+- current_game
+
+Duplicate-watcher safety is more important than heartbeat convenience.
+
+3. BE PRECISE ABOUT HANG RECOVERY
+launchd `KeepAlive` can recover a DEAD watcher.
+A heartbeat can DETECT a HUNG watcher.
+
+Those are not the same thing.
+
+Do not claim this version automatically recovers a live-but-hung watcher unless
+you actually implement and test a separate watchdog capable of terminating a
+stale process safely.
+
+For this first P0-A patch:
+- dead process -> launchd can restart
+- stale heartbeat + live PID -> report unhealthy / refuse duplicate takeover
+- no automatic second watcher
+
+That is acceptable for v1.
+
+4. LAUNCHD CONFIG MUST BE SELF-CONTAINED
+The plist must use absolute paths.
+
+Confirm:
+- ProgramArguments uses the absolute `.venv/bin/python`
+- absolute path to claim_runner.py
+- WorkingDirectory is the repository root
+- `watch --submit --poll-seconds 2`
+- StandardOutPath and StandardErrorPath are absolute paths under logs/
+- RunAtLoad=true
+- KeepAlive=true
+- ThrottleInterval is bounded
+
+Do not assume launchd inherits my terminal PATH, virtualenv, or shell environment.
+
+Before recommending installation, explicitly verify whether claim_runner loads
+all required credentials from the repository `.env` when no shell
+OPENAI_API_KEY is exported.
+
+Do NOT print any secrets.
+
+Implementation scope:
+
+A. outer watcher-loop exception hardening
+B. atomic heartbeat
+C. existing PID-liveness lease preserved
+D. stale-heartbeat detection
+E. get_key retry budget expanded but bounded by the round deadline
+F. retry a failed round while there is still enough submission-window time
+G. QuantCo preflight/warmup if safe
+H. non-"unknown" revision fallback
+I. `watch --status`
+J. launchd plist, but DO NOT load/install it yet
+
+Tests must include the fault cases from your plan.
+
+Also add tests specifically proving:
+
+- a partially written/invalid previous lock cannot cause two live watchers
+- heartbeat updates preserve original `started`
+- heartbeat current_game returns to null outside active processing
+- a live PID with stale heartbeat never causes automatic duplicate takeover
+- no test calls the real QuantCo or OpenAI APIs
+- the existing running watcher is never touched by the test suite
+
+Run the full pytest suite.
+
+Then STOP.
+
+Return:
+1. git diff --stat
+2. exact files changed
+3. test results
+4. concise explanation of the watcher-death protections
+5. exact launchd plist contents
+6. exact deployment commands you recommend
+7. exact rollback commands
+
+DO NOT commit.
+DO NOT restart the live watcher.
+DO NOT install launchd.
+Wait for my review.
+
+---
+
+P0-A review accepted provisionally.
+
+Do not change anything else.
+
+Game 60 passed cleanly under pid 78893.
+We will soak through games 61 and 62 before installing launchd.
+
+While soaking:
+- do not edit claim_runner.py
+- do not touch P0-B
+- do not restart the watcher
+- do not commit yet
+- monitor heartbeat/status only
+
+One correction:
+Do not rely on `setsid` in rollback instructions unless you verify it exists on this macOS host.
+Use a normal host Terminal watcher as the fallback rollback path.
+
+After games 61 and 62:
+- summarize whether insurance/prelim landed
+- watcher PID
+- heartbeat health
+- any errors
+- whether launchd install is now safe
+
+---
+
+<task-notification>
+<task-id>bqsivf2eo</task-id>
+<summary>Monitor event: "games 61-62 soak: insurance/prelim landings and any watcher errors"</summary>
+<event>03:37:36,151 INFO Decrypted game 61 into /Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/cases/case_61
+03:37:36,566 INFO INSURANCE game 61: 15 lines at 2.0s</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bqsivf2eo</task-id>
+<summary>Monitor event: "games 61-62 soak: insurance/prelim landings and any watcher errors"</summary>
+<event>03:38:19,675 INFO PRELIM game 61: 15 lines at 45.1s
+03:38:19,714 INFO Next game 62 at 2026-08-23T01:50:12.121238Z</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bqsivf2eo</task-id>
+<summary>Monitor event: "games 61-62 soak: insurance/prelim landings and any watcher errors"</summary>
+<event>03:50:12,569 INFO Decrypted game 62 into /Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/cases/case_62
+03:50:12,882 INFO INSURANCE game 62: 10 lines at 0.8s</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bqsivf2eo</task-id>
+<summary>Monitor event: "games 61-62 soak: insurance/prelim landings and any watcher errors"</summary>
+<event>03:50:50,224 INFO PRELIM game 62: 10 lines at 38.2s
+03:50:50,242 INFO Next game 63 at 2026-08-23T02:02:49.696996Z
+SOAK COMPLETE — game 62 finished, watcher advanced to game 63</event>
+</task-notification>
