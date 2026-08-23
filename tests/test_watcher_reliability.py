@@ -462,7 +462,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
     def test_an_ordinary_round_failure_does_not_end_the_loop(self) -> None:
         calls: list[int] = []
 
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             calls.append(game_id)
             raise ValueError("something went wrong inside the round")
 
@@ -474,7 +474,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
     def test_a_data_fault_in_one_row_does_not_hide_the_other_games(self) -> None:
         calls: list[int] = []
 
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             calls.append(game_id)
 
         games = schedule(-1.0, -1.0)
@@ -487,7 +487,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
     def test_a_missing_start_time_is_skipped_rather_than_fatal(self) -> None:
         calls: list[int] = []
 
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             calls.append(game_id)
 
         games = schedule(-1.0, -1.0)
@@ -525,7 +525,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
             with self.subTest(failure=failure.__name__):
                 calls: list[int] = []
 
-                def run_game(game_id, do_submit, started=None, landed=None, exc=failure):
+                def run_game(game_id, do_submit, started=None, landed=None, exc=failure, **_):
                     calls.append(game_id)
                     raise exc("fault")
 
@@ -533,7 +533,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
                 self.assertTrue(calls)
 
     def test_keyboard_interrupt_still_stops_the_watcher(self) -> None:
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             raise KeyboardInterrupt
 
         with mock.patch.object(cr, "list_games", return_value=schedule(-1.0)), \
@@ -545,7 +545,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
                 cr.watch(do_submit=False, poll_seconds=0.0)
 
     def test_system_exit_still_stops_the_watcher(self) -> None:
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             raise SystemExit(3)
 
         with mock.patch.object(cr, "list_games", return_value=schedule(-1.0)), \
@@ -559,7 +559,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
     def test_a_landed_preliminary_is_not_re_entered_after_a_later_failure(self) -> None:
         calls: list[int] = []
 
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             calls.append(game_id)
             landed[game_id] = "prelim"          # the payload really did land
             raise RuntimeError("the exclusion plan blew up afterwards")
@@ -569,7 +569,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
         self.assertEqual(calls, [1], "a landed preliminary must never be re-attempted")
 
     def test_the_loop_heartbeats_and_leaves_no_game_pinned(self) -> None:
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             self.assertEqual(self.read_lock()["current_game"], game_id)
 
         self.drive(schedule(-1.0), run_game, polls=2)
@@ -582,7 +582,7 @@ class WatchLoopSurvivalTests(LeaseIsolationMixin, unittest.TestCase):
     def test_the_heartbeat_advances_across_polls(self) -> None:
         stamps: list[str] = []
 
-        def run_game(game_id, do_submit, started=None, landed=None):
+        def run_game(game_id, do_submit, started=None, landed=None, **_):
             pass
 
         remaining = {"n": 4}

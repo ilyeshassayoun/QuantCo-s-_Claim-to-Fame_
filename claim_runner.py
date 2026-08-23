@@ -2121,6 +2121,14 @@ SUBMIT_RESERVE = 6.0
 # A failed round is worth re-entering only while a full decrypt/price/PUT can
 # still finish inside the window.
 RETRY_MIN_REMAINING = SUBMIT_RESERVE
+# A quiet poll should cost microseconds plus its sleep. Several times longer means
+# the loop itself was stalled, which is invisible today because a quiet poll logs
+# nothing at all -- game 65 lost 48.6s of its window in exactly this silence.
+POLL_STALL_FACTOR = 3.0
+POLL_STALL_FLOOR = 5.0
+# Periodic baseline so the distribution is known before the next anomaly, not
+# only after it. At a 2s poll this is roughly every five minutes.
+POLL_SUMMARY_EVERY = 150
 # The watcher only retries a round while it is under 40s old, so a failure after
 # this point has to be handled in place rather than left to a retry.
 RETRY_UNTIL_SECONDS = 25.0
@@ -2212,8 +2220,112 @@ def analyze_local_game(game_id: int) -> CaseAnalysis:
     return final
 
 
+def _elapsed_ms(since: float) -> float:
+    return (time.monotonic() - since) * 1000.0
+
+
+@dataclass
+class PollTiming:
+    """What one idle poll iteration actually spent its time on.
+
+    A poll-gap warning on its own says the loop stalled but not where. These
+    components are measured separately so a stall is attributable: an oversleep
+    means the process was descheduled, a slow heartbeat means the filesystem
+    blocked, and time in neither means something outside the loop took the CPU.
+    """
+
+    poll_gap_ms: float = 0.0
+    poll_work_ms: float = 0.0
+    heartbeat_write_ms: float = 0.0
+    loop_sleep_requested_ms: float = 0.0
+    loop_sleep_actual_ms: float = 0.0
+
+    @property
+    def sleep_overshoot_ms(self) -> float:
+        return self.loop_sleep_actual_ms - self.loop_sleep_requested_ms
+
+    @property
+    def unaccounted_ms(self) -> float:
+        """Gap the loop cannot explain from its own work: descheduling."""
+        return self.poll_gap_ms - (
+            self.poll_work_ms + self.heartbeat_write_ms + self.loop_sleep_actual_ms
+        )
+
+    def describe(self) -> str:
+        return (
+            f"gap={self.poll_gap_ms:.0f}ms work={self.poll_work_ms:.0f}ms "
+            f"heartbeat={self.heartbeat_write_ms:.0f}ms "
+            f"sleep={self.loop_sleep_actual_ms:.0f}/{self.loop_sleep_requested_ms:.0f}ms "
+            f"(overshoot {self.sleep_overshoot_ms:+.0f}ms) "
+            f"unaccounted={self.unaccounted_ms:.0f}ms"
+        )
+
+
+@dataclass
+class RoundTiming:
+    """Milliseconds spent in each stage of one round, measured not inferred.
+
+    Game 65 landed insurance at 49.0s. The log could not say whether that was the
+    key endpoint, the archive, the parser or the poll loop, because the first
+    line a round writes is already past all four. Every stage below is timed
+    separately so the next slow round localises itself.
+
+    ``detect_latency_ms`` is the one that matters most: it is the gap between the
+    game opening and the watcher noticing, and it is the only stage that is not
+    inside ``run_game`` at all. The poll fields alongside it are a snapshot of the
+    iteration immediately before detection, so a late round also carries the
+    reason the loop was late.
+    """
+
+    game_id: int
+    detect_latency_ms: float = 0.0
+    key_fetch_ms: float = 0.0
+    extract_ms: float = 0.0
+    invoice_parse_ms: float = 0.0
+    insurance_build_ms: float = 0.0
+    submit_ms: float = 0.0
+    prelim_start_elapsed: float = 0.0
+    prelim_end_elapsed: float = 0.0
+    lines: int = 0
+    poll_gap_ms: float = 0.0
+    heartbeat_write_ms: float = 0.0
+    loop_sleep_requested_ms: float = 0.0
+    loop_sleep_actual_ms: float = 0.0
+    poll_unaccounted_ms: float = 0.0
+
+    def adopt(self, poll: "PollTiming | None") -> None:
+        if poll is None:
+            return
+        self.poll_gap_ms = poll.poll_gap_ms
+        self.heartbeat_write_ms = poll.heartbeat_write_ms
+        self.loop_sleep_requested_ms = poll.loop_sleep_requested_ms
+        self.loop_sleep_actual_ms = poll.loop_sleep_actual_ms
+        self.poll_unaccounted_ms = poll.unaccounted_ms
+
+    def record(self) -> None:
+        """Emit the record. Best effort: never let observability move a payload."""
+        try:
+            logging.info(
+                "TIMING game %d: detect=%.0fms key=%.0fms extract=%.0fms parse=%.0fms "
+                "build=%.0fms submit=%.0fms prelim=%.1fs..%.1fs lines=%d "
+                "| prior poll: gap=%.0fms heartbeat=%.0fms sleep=%.0f/%.0fms unaccounted=%.0fms",
+                self.game_id, self.detect_latency_ms, self.key_fetch_ms, self.extract_ms,
+                self.invoice_parse_ms, self.insurance_build_ms, self.submit_ms,
+                self.prelim_start_elapsed, self.prelim_end_elapsed, self.lines,
+                self.poll_gap_ms, self.heartbeat_write_ms, self.loop_sleep_actual_ms,
+                self.loop_sleep_requested_ms, self.poll_unaccounted_ms,
+            )
+            ARTIFACTS.mkdir(exist_ok=True)
+            (ARTIFACTS / f"game_{self.game_id:02d}_timing.json").write_text(
+                json.dumps(self.__dict__, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            logging.exception("Could not write timing diagnostics for game %d", self.game_id)
+
+
 def run_game(game_id: int, do_submit: bool, started: float | None = None,
-             landed: dict[int, str] | None = None) -> None:
+             landed: dict[int, str] | None = None,
+             timing: "RoundTiming | None" = None) -> None:
     """Drive one round through the submission cascade.
 
     The order is fixed and each step only ever replaces the previous one with
@@ -2230,8 +2342,16 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None,
     elapsed = lambda: time.monotonic() - started
     remaining = lambda: WINDOW_SECONDS - elapsed()
 
-    case_dir = extract_case(game_id, get_key(game_id, deadline=remaining))
+    timing = timing if timing is not None else RoundTiming(game_id=game_id)
+    mark = time.monotonic()
+    key = get_key(game_id, deadline=remaining)
+    timing.key_fetch_ms = _elapsed_ms(mark)
+    mark = time.monotonic()
+    case_dir = extract_case(game_id, key)
+    timing.extract_ms = _elapsed_ms(mark)
+    mark = time.monotonic()
     printed = invoice_indices(case_dir)
+    timing.invoice_parse_ms = _elapsed_ms(mark)
     if not printed:
         # The coordinate reader found no POS column. Fall back to the printed
         # text before giving up: without a line set there is no insurance payload
@@ -2246,7 +2366,14 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None,
     # work begins. Settled comparables supply both a median issuer charge and a
     # lower-tail reviewer limit; unmatched lines keep the 50/0 floor.
     if printed:
-        submitter.publish("insurance", insurance_payload(game_id, case_dir, printed))
+        mark = time.monotonic()
+        payload = insurance_payload(game_id, case_dir, printed)
+        timing.insurance_build_ms = _elapsed_ms(mark)
+        timing.lines = len(printed)
+        mark = time.monotonic()
+        submitter.publish("insurance", payload)
+        timing.submit_ms = _elapsed_ms(mark)
+        timing.record()
     else:
         logging.error("Game %d: no invoice line numbers found; no insurance payload", game_id)
 
@@ -2270,12 +2397,17 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None,
         raise RuntimeError(f"Only {budget:.1f}s of model budget remains; cannot make a safe submission")
     # Small and medium cases have headroom for photo-first image selection;
     # larger ones keep the proven fast text-only path.
+    timing.prelim_start_elapsed = elapsed()
     try:
         preliminary = analyze_case(
             game_id, case_dir, use_images=len(printed) <= 15, effort="low",
             timeout=budget, stage="prelim",
         )
+        timing.prelim_end_elapsed = elapsed()
+        timing.record()
     except Exception:
+        timing.prelim_end_elapsed = elapsed()
+        timing.record()
         # A fast failure leaves room for the watcher to retry the whole round,
         # which is how game 30 was recovered; re-raise so it can.
         if elapsed() < RETRY_UNTIL_SECONDS:
@@ -2775,9 +2907,10 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
         do_submit, code_revision(), os.getpid(),
     )
     games: list[dict] | None = None
+    last_poll: PollTiming | None = None
 
     def poll() -> None:
-        nonlocal games, last_future_id, warmed_for
+        nonlocal games, last_future_id, warmed_for, last_poll
         now = datetime.now(timezone.utc)
         if games is None:
             try:
@@ -2801,9 +2934,22 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
             # Measure the window from the game's own start, not from now: the
             # poll loop can already have burned a couple of seconds.
             age = (datetime.now(timezone.utc) - start).total_seconds()
+            # The single most diagnostic number in a slow round: how much of the
+            # window was gone before the round even began. Game 65 spent 48.6 of
+            # its 49.0 seconds here, and nothing in the log could show it. The
+            # preceding poll's decomposition rides along so a late round also
+            # carries the reason the loop was late.
+            timing = RoundTiming(game_id=game_id, detect_latency_ms=age * 1000.0)
+            timing.adopt(last_poll)
+            if age > POLL_STALL_FLOOR:
+                logging.warning(
+                    "Game %s detected %.1fs after it opened; prior poll %s",
+                    game_id, age, last_poll.describe() if last_poll else "(none)",
+                )
             touch_watcher_lease(current_game=game_id)
             try:
-                run_game(game_id, do_submit, started=time.monotonic() - age, landed=landed)
+                run_game(game_id, do_submit, started=time.monotonic() - age,
+                         landed=landed, timing=timing)
             except (KeyboardInterrupt, SystemExit):
                 raise
             except Exception:
@@ -2839,7 +2985,32 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
                 if warm_model_connection():
                     warmed_for = int(game["id"])
 
+    last_tick = time.monotonic()
+    polls = 0
+    worst = PollTiming()
     while True:
+        tick = time.monotonic()
+        # ``last_poll`` holds the previous iteration's components, so the gap
+        # measured here is exactly what those components should add up to.
+        if last_poll is not None:
+            last_poll.poll_gap_ms = (tick - last_tick) * 1000.0
+            allowed_ms = max(POLL_STALL_FLOOR, POLL_STALL_FACTOR * poll_seconds) * 1000.0
+            if last_poll.poll_gap_ms > allowed_ms:
+                logging.warning("Watcher poll stalled: %s", last_poll.describe())
+            polls += 1
+            for field in ("poll_gap_ms", "poll_work_ms", "heartbeat_write_ms",
+                          "loop_sleep_actual_ms"):
+                if getattr(last_poll, field) > getattr(worst, field):
+                    setattr(worst, field, getattr(last_poll, field))
+            worst.loop_sleep_requested_ms = last_poll.loop_sleep_requested_ms
+            if polls % POLL_SUMMARY_EVERY == 0:
+                logging.info("Poll health over %d polls, worst of each: %s",
+                             POLL_SUMMARY_EVERY, worst.describe())
+                worst = PollTiming()
+        last_tick = tick
+
+        current = PollTiming(loop_sleep_requested_ms=poll_seconds * 1000.0)
+        mark = time.monotonic()
         try:
             poll()
         except (KeyboardInterrupt, SystemExit):
@@ -2850,8 +3021,16 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
             # bug in one round -- may end the season. Games 49-58 were lost to a
             # watcher that stopped; the loop must outlive every ordinary fault.
             logging.exception("Watcher poll failed; the loop continues")
+        current.poll_work_ms = _elapsed_ms(mark)
+
+        mark = time.monotonic()
         touch_watcher_lease(current_game=None)
+        current.heartbeat_write_ms = _elapsed_ms(mark)
+
+        mark = time.monotonic()
         time.sleep(poll_seconds)
+        current.loop_sleep_actual_ms = _elapsed_ms(mark)
+        last_poll = current
 
 
 def main() -> None:
