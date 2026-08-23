@@ -276,13 +276,21 @@ class ExclusionReviewMergeTests(unittest.TestCase):
 
     def test_unsafe_reviews_are_rejected(self) -> None:
         unsafe = {
-            "below confidence gate": decision(
+            "below the medium-band floor": decision(
                 1,
                 coverage="uncertain",
                 related=True,
                 estimate=300.0,
                 conservative=250.0,
-                confidence=0.599,
+                confidence=0.399,
+            ),
+            "in the medium band with no retrieval support": decision(
+                1,
+                coverage="uncertain",
+                related=True,
+                estimate=300.0,
+                conservative=250.0,
+                confidence=0.50,
             ),
             "unrelated": decision(
                 1,

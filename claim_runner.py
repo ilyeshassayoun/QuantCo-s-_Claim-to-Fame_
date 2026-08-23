@@ -853,6 +853,18 @@ def analyze_case(
 
 LOW_CONFIDENCE_ZERO = 0.35
 REVIEW_RESCUE_CONFIDENCE = 0.60
+# Below the full-strength gate a rescue still lands, but only when the
+# deterministic plan already found material retrieval support for the line, and
+# only with its reviewer limit held at the review's own conservative value.
+#
+# Game 47 line 12 is the case this exists for. The auditor returned
+# related=true, coverage=uncertain, central 765 and conservative 648 at
+# confidence 0.50; the true threshold was at least 837.90. A flat 0.60 gate threw
+# that away and the line settled at -9,534. Confidence is a poor separator here
+# -- the same auditor was right on all seven candidates it has ever been asked
+# about -- so the medium band is gated on evidence instead, and the exposure it
+# can add is bounded by the conservative limit rather than the central estimate.
+REVIEW_RESCUE_MIN_CONFIDENCE = 0.40
 MAX_COVERAGE_REVIEW_LINES = 4
 
 
@@ -1516,8 +1528,15 @@ def _coverage_rescue_rejection_reason(
     reviewed: LineDecision,
     *,
     protected: bool = False,
+    evidence: float = 0.0,
 ) -> str | None:
-    """Why a reviewed zero cannot safely replace its original decision."""
+    """Why a reviewed zero cannot safely replace its original decision.
+
+    ``evidence`` is the candidate's ``historical_comparable_value`` from the
+    deterministic exclusion plan -- an already-computed retrieval figure, not a
+    new estimate invented for a zero line. It only ever admits a rescue in the
+    medium confidence band; it can never override any other guard.
+    """
     if protected:
         return "strong explicit exclusion evidence is protected"
     if not (
@@ -1529,10 +1548,16 @@ def _coverage_rescue_rejection_reason(
         return "review did not change coverage to covered or uncertain"
     if not reviewed.related:
         return "review still considers the line unrelated"
-    if reviewed.confidence < REVIEW_RESCUE_CONFIDENCE:
+    if reviewed.confidence < REVIEW_RESCUE_MIN_CONFIDENCE:
         return (
             f"review confidence {reviewed.confidence:.2f} is below "
-            f"{REVIEW_RESCUE_CONFIDENCE:.2f}"
+            f"{REVIEW_RESCUE_MIN_CONFIDENCE:.2f}"
+        )
+    if reviewed.confidence < REVIEW_RESCUE_CONFIDENCE and evidence < REVIEW_IMPLIED_THRESHOLD:
+        return (
+            f"review confidence {reviewed.confidence:.2f} is below "
+            f"{REVIEW_RESCUE_CONFIDENCE:.2f} and the historical comparable "
+            f"{evidence:.2f} is below {REVIEW_IMPLIED_THRESHOLD:.2f}"
         )
     if reviewed.estimated_fair_gross <= 0:
         return "review supplied no positive defensible fair-value estimate"
@@ -1548,8 +1573,16 @@ def merge_coverage_review(
     game_id: int | None = None,
     case_dir: Path | None = None,
     protected_indices: set[int] | None = None,
+    evidence: dict[int, float] | None = None,
 ) -> tuple[CaseAnalysis, list[int]]:
-    """Apply only high-confidence rescues; a review can never erase a live price."""
+    """Apply only defensible rescues; a review can never erase a live price.
+
+    A rescue at or above ``REVIEW_RESCUE_CONFIDENCE`` is priced exactly as
+    before. One in the medium band keeps the central estimate on the charge --
+    over-charging has no downside for the issuer -- but has its acceptance limit
+    clamped to the review's conservative value, because the limit is the only
+    half of a wrong rescue that can actually cost anything.
+    """
     merged = preliminary.model_copy(deep=True)
     positions = {line.index: position for position, line in enumerate(merged.lines)}
     protected = set(protected_indices or ())
@@ -1569,7 +1602,9 @@ def merge_coverage_review(
             )
         except Exception:
             logging.exception("Could not re-check explicit exclusion guards during merge")
+    support = evidence or {}
     rescued: list[int] = []
+    medium_band: list[int] = []
     seen: set[int] = set()
     for line in review.lines:
         if line.index in seen:
@@ -1579,12 +1614,26 @@ def merge_coverage_review(
             continue
         original = merged.lines[positions[line.index]]
         if _coverage_rescue_rejection_reason(
-            original, line, protected=line.index in protected
+            original, line,
+            protected=line.index in protected,
+            evidence=support.get(line.index, 0.0),
         ) is not None:
             continue
         merged.lines[positions[line.index]] = line
         rescued.append(line.index)
+        if line.confidence < REVIEW_RESCUE_CONFIDENCE:
+            medium_band.append(line.index)
     price_lines(merged, game_id, case_dir)
+    # Pricing is untouched: this only caps what a medium-band rescue is willing
+    # to accept. Measured against every line in games 31-47 whose threshold is
+    # provably under 60, a wrong rescue carrying a central limit costs 555-748 on
+    # average and up to 5,033; the same rescue with a conservative limit gives up
+    # about 5% of the upside for most of that tail.
+    for index in medium_band:
+        line = merged.lines[positions[index]]
+        line.acceptance_limit = min(
+            line.acceptance_limit, round(line.conservative_fair_gross, 2)
+        )
     return merged, sorted(rescued)
 
 
@@ -1809,6 +1858,12 @@ def review_low_confidence_zeros(
             candidate.line.index for candidate in candidates
             if candidate.protected_reason
         }
+        # Already computed by the plan; passing it through costs nothing and is
+        # the only new input the medium band consults.
+        support = {
+            candidate.line.index: candidate.historical_comparable_value
+            for candidate in candidates
+        }
         merged, rescued = merge_coverage_review(
             preliminary,
             review,
@@ -1816,6 +1871,7 @@ def review_low_confidence_zeros(
             game_id=game_id,
             case_dir=case_dir,
             protected_indices=protected,
+            evidence=support,
         )
 
         originals = {line.index: line for line in preliminary.lines}
@@ -1829,11 +1885,16 @@ def review_low_confidence_zeros(
                 enriched[index].exclusion_consistency_explanation
             )
             item["rescue_applied"] = index in rescued
+            item["rescue_band"] = (
+                "full" if base_review[index].confidence >= REVIEW_RESCUE_CONFIDENCE
+                else "medium (limit clamped to conservative)"
+            ) if index in rescued else None
             if index not in rescued:
                 item["rescue_rejection_reason"] = _coverage_rescue_rejection_reason(
                     originals[index],
                     base_review[index],
                     protected=index in protected,
+                    evidence=support.get(index, 0.0),
                 )
         diagnostic["status"] = "completed"
         diagnostic["rescued_indices"] = rescued
