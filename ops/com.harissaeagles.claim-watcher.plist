@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps exactly one claim-to-fame watcher running.
+
+  launchd restarts a watcher that DIES (signal, crash, sandbox teardown, the
+  terminal closing, wake from sleep). It cannot restart one that is merely HUNG:
+  that is what the lease heartbeat and the watcher status command are for, and
+  recovering a hung watcher is a deliberate human action in this version.
+
+  Every path is absolute. launchd inherits no shell, no PATH and no virtualenv;
+  claim_runner reads its credentials from the repository .env using a path
+  derived from __file__, so no environment variables are needed here.
+
+  NOT INSTALLED. See the deployment commands in the accompanying plan.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.harissaeagles.claim-watcher</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/.venv/bin/python</string>
+        <string>/Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/claim_runner.py</string>
+        <string>watch</string>
+        <string>--submit</string>
+        <string>--poll-seconds</string>
+        <string>2</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/yazidhosni/QuantCo-s-_Claim-to-Fame_</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <!--
+      Bounded restart rate. A watcher that cannot acquire the lease exits
+      immediately; ten seconds keeps that from becoming a busy loop while still
+      recovering a real death well inside one 12.6 minute round gap.
+    -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!--
+      Timing matters: the submission window is 60 seconds. Interactive keeps App
+      Nap and I/O throttling away from the poll loop.
+    -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/logs/watcher.out</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/yazidhosni/QuantCo-s-_Claim-to-Fame_/logs/watcher.err</string>
+</dict>
+</plist>

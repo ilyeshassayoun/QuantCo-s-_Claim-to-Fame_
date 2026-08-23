@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -254,13 +255,15 @@ def list_games() -> list[dict]:
 
 
 def with_retries(action, *, attempts: int = 3, delay: float = 0.4, deadline=None,
-                 description: str = "call"):
+                 description: str = "call", max_delay: float | None = None):
     """Retry a short idempotent network call a bounded number of times.
 
     Bounded on purpose. Inside a 60-second window an unbounded retry is
     indistinguishable from a hang, and a hang costs the whole round. ``deadline``
     is a callable returning the seconds still available; the loop stops rather
-    than starting an attempt it cannot finish.
+    than starting an attempt it cannot finish, and never sleeps past it either.
+    ``max_delay`` caps linear backoff so a larger attempt budget buys more
+    attempts rather than a longer wait.
     """
     last: Exception | None = None
     for attempt in range(1, attempts + 1):
@@ -272,8 +275,19 @@ def with_retries(action, *, attempts: int = 3, delay: float = 0.4, deadline=None
             last = exc
             logging.warning("%s attempt %d/%d failed: %s", description, attempt, attempts, exc)
             if attempt < attempts:
-                time.sleep(delay * attempt)
+                pause = delay * attempt
+                if max_delay is not None:
+                    pause = min(pause, max_delay)
+                if deadline is not None:
+                    pause = min(pause, max(0.0, deadline()))
+                if pause > 0:
+                    time.sleep(pause)
     raise last if last else RuntimeError(f"{description} failed")
+
+
+KEY_FETCH_ATTEMPTS = 8
+KEY_FETCH_MAX_DELAY = 1.5
+KEY_FETCH_TIMEOUT = 5.0
 
 
 def get_key(game_id: int, deadline=None) -> str:
@@ -282,12 +296,28 @@ def get_key(game_id: int, deadline=None) -> str:
     The key server is occasionally slow or unresolvable in the first seconds of a
     round; games 28 and 30 both lost time here. Short timeouts with a couple of
     retries recover faster than one long wait.
+
+    Game 44 exhausted three attempts inside 1.5 seconds against a resolver
+    outage and forfeited the whole round -- including the insurance payload,
+    which cannot be built without the key -- while more than fifty seconds of
+    window remained. The budget is therefore attempt-rich and delay-poor, and
+    every attempt, its backoff and its socket timeout are clamped by the same
+    round deadline, so a larger budget can never overrun the window.
     """
     def fetch():
+        budget = KEY_FETCH_TIMEOUT
+        if deadline is not None:
+            budget = max(1.0, min(KEY_FETCH_TIMEOUT, deadline()))
         with api_session() as session:
-            return checked(session.get(f"{BASE_URL}/api/games/{game_id}/key", timeout=5), "get key")
+            return checked(
+                session.get(f"{BASE_URL}/api/games/{game_id}/key", timeout=budget),
+                "get key",
+            )
 
-    data = with_retries(fetch, attempts=3, delay=0.4, deadline=deadline, description="get key")
+    data = with_retries(
+        fetch, attempts=KEY_FETCH_ATTEMPTS, delay=0.4, max_delay=KEY_FETCH_MAX_DELAY,
+        deadline=deadline, description="get key",
+    )
     key = data.get("decryption_key")
     if not key:
         raise RuntimeError(f"Key response for game {game_id} carried no decryption_key: {data!r}")
@@ -496,6 +526,28 @@ def warm_model_connection() -> bool:
         return True
     except Exception as exc:  # noqa: BLE001 - warm-up must never raise
         logging.warning("Model connection warm-up failed (%s); the round will retry", exc)
+        return False
+
+
+def warm_api_connection() -> bool:
+    """Resolve and connect to the QuantCo host before the window opens.
+
+    Game 44 lost its whole round -- insurance included -- to a ``getaddrinfo``
+    failure on ``c2f.public.quantco.cloud`` in the first seconds of the window.
+    The schedule is known minutes ahead, so the lookup can be done early and
+    left in the resolver cache. This is a read-only GET against the same
+    schedule endpoint the watcher already polls; it never submits anything.
+
+    Best effort by design: a failure changes nothing and must never raise.
+    """
+    try:
+        started = time.monotonic()
+        with api_session() as session:
+            session.get(f"{BASE_URL}/api/games/list", timeout=WARMUP_TIMEOUT)
+        logging.info("Warmed the QuantCo connection in %.2fs", time.monotonic() - started)
+        return True
+    except Exception as exc:  # noqa: BLE001 - warm-up must never raise
+        logging.warning("QuantCo connection warm-up failed (%s); the round will retry", exc)
         return False
 
 
@@ -1908,12 +1960,20 @@ class RoundSubmitter:
     exact bytes sent, and remembers the strongest generation that landed.
     """
 
-    def __init__(self, game_id: int, printed: list[int], do_submit: bool, elapsed):
+    def __init__(self, game_id: int, printed: list[int], do_submit: bool, elapsed,
+                 landed: dict[int, str] | None = None):
         self.game_id = game_id
         self.printed = printed
         self.do_submit = do_submit
         self.elapsed = elapsed
-        self.best_stage: str | None = None
+        # Survives one round across watcher retries. ``run_game`` can still raise
+        # after the preliminary has landed (the high-exposure merge and the
+        # exclusion plan are outside its try blocks), and a retry builds a fresh
+        # submitter. Without a shared record that retry would republish the
+        # insurance floor over a landed preliminary, which is exactly the
+        # downgrade STAGE_STRENGTH exists to prevent.
+        self._landed = {} if landed is None else landed
+        self.best_stage: str | None = self._landed.get(game_id)
         self.last_payload: list[dict] | None = None
         self.history: list[tuple[str, float]] = []
 
@@ -1959,6 +2019,7 @@ class RoundSubmitter:
             return False
         save_submission_artifact(self.game_id, stage, payload, self.elapsed())
         self.best_stage = stage
+        self._landed[self.game_id] = stage
         self.last_payload = payload
         self.history.append((stage, self.elapsed()))
         logging.info("%s game %d: %d lines at %.1fs",
@@ -1996,6 +2057,9 @@ COVERAGE_REVIEW_CAP = 20.0
 COVERAGE_REVIEW_MIN_REMAINING = 16.0
 REFINE_MIN_REMAINING = 26.0
 SUBMIT_RESERVE = 6.0
+# A failed round is worth re-entering only while a full decrypt/price/PUT can
+# still finish inside the window.
+RETRY_MIN_REMAINING = SUBMIT_RESERVE
 # The watcher only retries a round while it is under 40s old, so a failure after
 # this point has to be handled in place rather than left to a retry.
 RETRY_UNTIL_SECONDS = 25.0
@@ -2087,7 +2151,8 @@ def analyze_local_game(game_id: int) -> CaseAnalysis:
     return final
 
 
-def run_game(game_id: int, do_submit: bool, started: float | None = None) -> None:
+def run_game(game_id: int, do_submit: bool, started: float | None = None,
+             landed: dict[int, str] | None = None) -> None:
     """Drive one round through the submission cascade.
 
     The order is fixed and each step only ever replaces the previous one with
@@ -2114,7 +2179,7 @@ def run_game(game_id: int, do_submit: bool, started: float | None = None) -> Non
         if printed:
             logging.warning("Recovered invoice lines %s from PDF text", printed)
 
-    submitter = RoundSubmitter(game_id, printed, do_submit, elapsed)
+    submitter = RoundSubmitter(game_id, printed, do_submit, elapsed, landed=landed)
 
     # Two-sided insurance first: no model call, so it lands before external model
     # work begins. Settled comparables supply both a median issuer charge and a
@@ -2345,6 +2410,41 @@ def parse_start(value: str) -> datetime:
 
 WATCHER_LOCK = LOGS / "watcher.lock"
 
+# How long the lease may go unrefreshed before the watcher is reported unhealthy.
+# One round can occupy the loop for a whole 60-second window without a poll, so
+# the threshold has to clear that comfortably.
+STALE_HEARTBEAT_SECONDS = 120.0
+
+# Files whose contents decide how a round is priced. Their combined digest is the
+# fallback identity when git is unavailable.
+REVISION_FILES = (
+    "claim_runner.py",
+    "live_pricing.py",
+    "optimizer.py",
+    "threshold_model.py",
+    "historical_retrieval.py",
+)
+
+# Lease state for this process. Empty until the lease is acquired, so a heartbeat
+# can never invent an owner.
+_LEASE_STATE: dict = {}
+
+
+def _source_fingerprint() -> str:
+    """A stable identity for the pricing code, for when git cannot answer.
+
+    The live watcher logged ``revision=unknown`` because its ``git`` subprocess
+    failed inside a sandbox, which left no way to tell which code was pricing
+    rounds. A content digest needs no subprocess and no repository.
+    """
+    digest = hashlib.sha256()
+    for name in REVISION_FILES:
+        try:
+            digest.update((ROOT / name).read_bytes())
+        except OSError:
+            digest.update(b"\0")
+    return f"sha256:{digest.hexdigest()[:12]}"
+
 
 def code_revision() -> str:
     """The exact revision the running process was started from.
@@ -2363,9 +2463,11 @@ def code_revision() -> str:
             ["git", "status", "--porcelain"],
             cwd=ROOT, capture_output=True, text=True, timeout=5,
         ).stdout.strip()
-        return f"{head}{'+dirty' if dirty else ''}" if head else "unknown"
+        if head:
+            return f"{head}{'+dirty' if dirty else ''}"
     except Exception:
-        return "unknown"
+        logging.debug("git could not identify the revision; using a source digest", exc_info=True)
+    return _source_fingerprint()
 
 
 def _process_alive(pid: int) -> bool:
@@ -2378,6 +2480,86 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
+def read_lease() -> tuple[str, dict]:
+    """Classify the lease file as ``absent``, ``unreadable`` or ``held``.
+
+    ``unreadable`` is deliberately distinct from ``absent``. A lock we cannot
+    parse does not prove that nobody owns it, and treating the two the same is
+    how a truncated file would authorise a second watcher.
+    """
+    if not WATCHER_LOCK.exists():
+        return "absent", {}
+    try:
+        held = json.loads(WATCHER_LOCK.read_text(encoding="utf-8"))
+    except Exception:
+        return "unreadable", {}
+    if not isinstance(held, dict):
+        return "unreadable", {}
+    try:
+        pid = int(held.get("pid", 0))
+    except (TypeError, ValueError):
+        return "unreadable", {}
+    if pid <= 0:
+        return "unreadable", {}
+    held["pid"] = pid
+    return "held", held
+
+
+def heartbeat_age(held: dict) -> float | None:
+    """Seconds since the lease was last refreshed, or None if it never was."""
+    raw = held.get("heartbeat")
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - stamp).total_seconds()
+
+
+def _write_lease(state: dict) -> None:
+    """Publish the lease atomically.
+
+    The heartbeat rewrites this file every poll. A crash partway through an
+    in-place write would leave malformed JSON, and an unreadable lease is the one
+    state that could let a second watcher believe the seat is free. Writing a
+    sibling temporary file and renaming it means a reader only ever sees a
+    complete previous or complete new lease, never a half-written one.
+    """
+    WATCHER_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    temporary = WATCHER_LOCK.with_name(f"{WATCHER_LOCK.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.replace(temporary, WATCHER_LOCK)
+    except Exception:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def touch_watcher_lease(current_game: int | None = None) -> bool:
+    """Refresh the heartbeat, preserving pid, revision and the original start.
+
+    Best effort: a heartbeat is observability, and it must never be able to end
+    the watch loop. A persistent write failure simply lets the lease go stale,
+    which is reported as unhealthy rather than mistaken for a free seat.
+    """
+    if not _LEASE_STATE:
+        return False
+    _LEASE_STATE["heartbeat"] = datetime.now(timezone.utc).isoformat()
+    _LEASE_STATE["current_game"] = current_game
+    try:
+        _write_lease(dict(_LEASE_STATE))
+        return True
+    except Exception:
+        logging.warning("Could not refresh the watcher heartbeat", exc_info=True)
+        return False
+
+
 def acquire_watcher_lease() -> None:
     """Refuse to start a second watcher.
 
@@ -2385,40 +2567,146 @@ def acquire_watcher_lease() -> None:
     directory and called the model together, the budget collapsed, and the round
     was lost. They are also a silent strategy bug, because the last PUT wins and
     the two processes can be running different code.
+
+    A live owner is never displaced, whether its heartbeat is fresh, stale or
+    absent. A stale heartbeat on a live pid means "unhealthy, a human should
+    look", not "take the seat": terminating another process is a separate
+    capability this version deliberately does not have.
     """
-    LOGS.mkdir(exist_ok=True)
-    if WATCHER_LOCK.exists():
-        try:
-            held = json.loads(WATCHER_LOCK.read_text())
-        except Exception:
-            held = {}
-        pid = int(held.get("pid", 0))
-        if pid and pid != os.getpid() and _process_alive(pid):
+    global _LEASE_STATE
+    WATCHER_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    status, held = read_lease()
+    if status == "unreadable":
+        raise RuntimeError(
+            f"{WATCHER_LOCK} exists but carries no readable owner, so it cannot "
+            "prove that no watcher is running. Refusing to start a possible "
+            "second watcher. Check with `pgrep -f 'claim_runner.py watch'` and "
+            "delete the file only once you are certain none is running."
+        )
+    if status == "held" and held["pid"] != os.getpid():
+        pid = held["pid"]
+        if _process_alive(pid):
+            age = heartbeat_age(held)
+            if age is None:
+                health = "no heartbeat recorded (pre-heartbeat build)"
+            elif age > STALE_HEARTBEAT_SECONDS:
+                health = (
+                    f"UNHEALTHY: last heartbeat {age:.0f}s ago, over the "
+                    f"{STALE_HEARTBEAT_SECONDS:.0f}s threshold"
+                )
+            else:
+                health = f"healthy: last heartbeat {age:.0f}s ago"
             raise RuntimeError(
                 f"A watcher is already running (pid {pid}, revision "
-                f"{held.get('revision', '?')}, started {held.get('started', '?')}). "
-                "Stop it before starting another, or delete logs/watcher.lock if it is stale."
+                f"{held.get('revision', '?')}, started {held.get('started', '?')}; "
+                f"{health}). Refusing to start a second one. Stop it deliberately "
+                f"before starting another, or delete {WATCHER_LOCK} if it is stale."
             )
-        logging.warning("Taking over a stale watcher lease from pid %s", pid or "?")
-    WATCHER_LOCK.write_text(json.dumps({
+        logging.warning("Taking over a stale watcher lease from pid %s", pid)
+    now = datetime.now(timezone.utc).isoformat()
+    _LEASE_STATE = {
         "pid": os.getpid(),
         "revision": code_revision(),
-        "started": datetime.now(timezone.utc).isoformat(),
-    }, indent=2), encoding="utf-8")
+        "started": now,
+        "heartbeat": now,
+        "current_game": None,
+    }
+    _write_lease(dict(_LEASE_STATE))
 
 
 def release_watcher_lease() -> None:
+    global _LEASE_STATE
     try:
-        if WATCHER_LOCK.exists() and json.loads(WATCHER_LOCK.read_text()).get("pid") == os.getpid():
+        status, held = read_lease()
+        if status == "held" and held["pid"] == os.getpid():
             WATCHER_LOCK.unlink()
     except Exception:
         logging.warning("Could not release the watcher lease", exc_info=True)
+    finally:
+        _LEASE_STATE = {}
+
+
+def lease_report() -> tuple[bool, list[str]]:
+    """(healthy, human-readable lines) describing the recorded watcher.
+
+    Read-only: it inspects the lease and the pid, and never signals, starts or
+    stops anything.
+    """
+    status, held = read_lease()
+    if status == "absent":
+        return False, [f"watcher            NOT RUNNING (no {WATCHER_LOCK})"]
+    if status == "unreadable":
+        return False, [
+            f"watcher            UNKNOWN ({WATCHER_LOCK} is unreadable)",
+            "verdict            refusing to guess; a new watcher will not start "
+            "until this file is checked by hand",
+        ]
+    pid = held["pid"]
+    alive = _process_alive(pid)
+    age = heartbeat_age(held)
+    game = held.get("current_game")
+    lines = [
+        f"watcher pid        {pid} ({'alive' if alive else 'DEAD'})",
+        f"revision           {held.get('revision', '?')}",
+        f"started            {held.get('started', '?')}",
+        f"last heartbeat     {held.get('heartbeat') or 'never'}"
+        + (f"  ({age:.0f}s ago)" if age is not None else ""),
+        f"current game       {'none' if game is None else game}",
+    ]
+    if not alive:
+        lines.append("verdict            DEAD - a new watcher may take this lease over")
+        return False, lines
+    if age is None:
+        lines.append("verdict            UNKNOWN - alive, but this build records no heartbeat")
+        return False, lines
+    if age > STALE_HEARTBEAT_SECONDS:
+        lines.append(
+            f"verdict            UNHEALTHY - alive but silent for {age:.0f}s "
+            f"(> {STALE_HEARTBEAT_SECONDS:.0f}s). No automatic takeover; investigate by hand."
+        )
+        return False, lines
+    lines.append("verdict            HEALTHY")
+    return True, lines
+
+
+def scheduled_at(game: dict) -> datetime | None:
+    """One schedule row's start time, or None when the row cannot be used.
+
+    A single malformed row must not be able to end the watch loop. The outer
+    guard would catch it, but skipping just that row keeps every other game in
+    the same poll.
+    """
+    try:
+        return parse_start(game["start_time"])
+    except (KeyError, TypeError, ValueError) as exc:
+        logging.warning(
+            "Skipping schedule row %r with an unusable start time (%s)",
+            game.get("id"), exc,
+        )
+        return None
+
+
+def should_retry_round(age: float, landed_stage: str | None) -> bool:
+    """Is another attempt at this round both possible and an improvement?
+
+    Two conditions. There has to be enough window left to decrypt, price and
+    PUT -- game 44 stopped retrying at 41s with nineteen seconds still open --
+    and nothing at or above the preliminary may already have landed. ``run_game``
+    can raise after a successful preliminary (the high-exposure merge and the
+    exclusion plan sit outside its try blocks), and a retry builds a fresh
+    submitter, so without the second condition a retry could republish the
+    insurance floor over a landed preliminary.
+    """
+    if WINDOW_SECONDS - age <= RETRY_MIN_REMAINING:
+        return False
+    return STAGE_STRENGTH.get(landed_stage or "", 0) < STAGE_STRENGTH["prelim"]
 
 
 def watch(do_submit: bool, poll_seconds: float) -> None:
     acquire_watcher_lease()
     atexit.register(release_watcher_lease)
     processed: set[int] = set()
+    landed: dict[int, str] = {}
     last_future_id: int | None = None
     warmed_for: int | None = None
     logging.info(
@@ -2426,48 +2714,82 @@ def watch(do_submit: bool, poll_seconds: float) -> None:
         do_submit, code_revision(), os.getpid(),
     )
     games: list[dict] | None = None
-    while True:
+
+    def poll() -> None:
+        nonlocal games, last_future_id, warmed_for
         now = datetime.now(timezone.utc)
         if games is None:
             try:
-                games = sorted(list_games(), key=lambda game: parse_start(game["start_time"]))
+                rows = [g for g in list_games() if scheduled_at(g) is not None]
+                games = sorted(rows, key=lambda game: parse_start(game["start_time"]))
                 logging.info("Cached schedule for %d games", len(games))
             except Exception as exc:
                 logging.warning("Schedule fetch failed (%s); retrying in %.1fs", exc, poll_seconds)
-                time.sleep(poll_seconds)
-                continue
+                return
         # The API accepts submissions for exactly one minute. Never burn model
         # time retrying historical games after a watcher restart.
-        eligible = [
-            g for g in games
-            if g["id"] != 0
-            and 0 <= (now - parse_start(g["start_time"])).total_seconds() < 55
-            and g["id"] not in processed
-        ]
-        for game in eligible:
-            game_id = int(game["id"])
+        eligible = []
+        for game in games:
+            start = scheduled_at(game)
+            if start is None or int(game["id"]) == 0 or int(game["id"]) in processed:
+                continue
+            if 0 <= (now - start).total_seconds() < 55:
+                eligible.append((int(game["id"]), start))
+        for game_id, start in eligible:
             processed.add(game_id)
             # Measure the window from the game's own start, not from now: the
             # poll loop can already have burned a couple of seconds.
-            age = (datetime.now(timezone.utc) - parse_start(game["start_time"])).total_seconds()
+            age = (datetime.now(timezone.utc) - start).total_seconds()
+            touch_watcher_lease(current_game=game_id)
             try:
-                run_game(game_id, do_submit, started=time.monotonic() - age)
+                run_game(game_id, do_submit, started=time.monotonic() - age, landed=landed)
+            except (KeyboardInterrupt, SystemExit):
+                raise
             except Exception:
-                logging.exception("Game %s failed; will retry", game["id"])
-                if (datetime.now(timezone.utc) - parse_start(game["start_time"])).total_seconds() < 40:
+                logging.exception("Game %s failed", game_id)
+                age_now = (datetime.now(timezone.utc) - start).total_seconds()
+                if should_retry_round(age_now, landed.get(game_id)):
+                    logging.info("Game %s will be retried; %.1fs of window remains",
+                                 game_id, WINDOW_SECONDS - age_now)
                     processed.discard(game_id)
-        future = next((g for g in games if parse_start(g["start_time"]) > now), None)
-        if future and int(future["id"]) != last_future_id:
-            logging.info("Next game %s at %s", future["id"], future["start_time"])
-            last_future_id = int(future["id"])
+                else:
+                    logging.warning(
+                        "Game %s will not be retried (%.1fs of window left, strongest "
+                        "landed generation %s)",
+                        game_id, WINDOW_SECONDS - age_now, landed.get(game_id) or "none",
+                    )
+            finally:
+                touch_watcher_lease(current_game=None)
+        upcoming = ((game, scheduled_at(game)) for game in games)
+        future = next(((g, s) for g, s in upcoming if s is not None and s > now), None)
         if future is not None:
-            seconds_away = (parse_start(future["start_time"]) - now).total_seconds()
-            if WARMUP_WINDOW[0] <= seconds_away <= WARMUP_WINDOW[1] and warmed_for != int(future["id"]):
-                # Only a *successful* warm-up counts. The whole point is to fail
-                # early enough to try again, so a failure must leave the round
-                # unwarmed and let the next poll retry inside the window.
+            game, start = future
+            if int(game["id"]) != last_future_id:
+                logging.info("Next game %s at %s", game["id"], game["start_time"])
+                last_future_id = int(game["id"])
+            seconds_away = (start - now).total_seconds()
+            if WARMUP_WINDOW[0] <= seconds_away <= WARMUP_WINDOW[1] and warmed_for != int(game["id"]):
+                # The key fetch is what game 44 could not complete, so the
+                # QuantCo host is resolved here too. Only a *successful* model
+                # warm-up counts: the whole point is to fail early enough to try
+                # again, so a failure must leave the round unwarmed and let the
+                # next poll retry inside the window.
+                warm_api_connection()
                 if warm_model_connection():
-                    warmed_for = int(future["id"])
+                    warmed_for = int(game["id"])
+
+    while True:
+        try:
+            poll()
+        except (KeyboardInterrupt, SystemExit):
+            # Process control stays with the operator and the supervisor.
+            raise
+        except Exception:
+            # Nothing routine -- a malformed schedule row, a resolver failure, a
+            # bug in one round -- may end the season. Games 49-58 were lost to a
+            # watcher that stopped; the loop must outlive every ordinary fault.
+            logging.exception("Watcher poll failed; the loop continues")
+        touch_watcher_lease(current_game=None)
         time.sleep(poll_seconds)
 
 
@@ -2488,6 +2810,10 @@ def main() -> None:
     watcher = sub.add_parser("watch")
     watcher.add_argument("--submit", action="store_true")
     watcher.add_argument("--poll-seconds", type=float, default=2.0)
+    watcher.add_argument(
+        "--status", action="store_true",
+        help="report watcher health from the lease file and exit without starting one",
+    )
     args = parser.parse_args()
     setup_logging()
     if args.command == "setup-cases":
@@ -2500,6 +2826,11 @@ def main() -> None:
     elif args.command == "analyze-local":
         analyze_local_game(args.game_id)
     elif args.command == "watch":
+        if args.status:
+            healthy, lines = lease_report()
+            for line in lines:
+                print(line)
+            raise SystemExit(0 if healthy else 1)
         watch(args.submit, args.poll_seconds)
 
 
