@@ -35,4 +35,13 @@ uv run --locked python claim_runner.py schedule
 uv run --locked python claim_runner.py run 0
 ```
 
-`run` and `watch` are dry-run by default. Live submissions require an explicit `--submit` flag. The runner writes analysis to `artifacts/` and operational logs to `logs/`.
+`run` and `watch` are dry-run by default. Live submissions require an explicit `--submit` flag. The runner writes analysis to `artifacts/` and operational logs to `logs/`. The runner records live payloads as `artifacts/game_XX_submitted_STAGE.json`.
+
+The default model settings are `OPENAI_MODEL=gpt-5-mini` and `OPENAI_EFFORT=low`. Refinement is disabled by default (`ENABLE_REFINEMENT=false`). The live baseline charges 90% of the runner’s reference estimate and accepts up to 100%. Use a chronological holdout to evaluate changes to those multipliers.
+
+For authorized live runs, pass the flag explicitly:
+
+```bash
+uv run --locked python claim_runner.py run 1 --submit
+uv run --locked python claim_runner.py watch --submit
+```
